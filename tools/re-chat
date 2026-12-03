@@ -1,0 +1,70 @@
+#!/bin/sh
+# re-chat's session, as the console user in the workdir: Claude Code
+# through machbox's AI proxy, from what prep wrote there. When it ends,
+# Claude Code summarizes the conversation into notes.md, the step's output.
+#
+#   re-chat <target.json> [agent arguments...]
+t=${1:?usage: re-chat <target.json> [agent arguments...]}
+shift
+touch notes.md # also when there is nothing to summarize
+get() { plutil -extract "$1" raw -o - "$t" 2>/dev/null; }
+
+if get missing.0 >/dev/null; then
+	echo "re-chat: this baseline is missing what machbox-re needs:"
+	i=0
+	while m=$(get "missing.$i"); do
+		echo "  - $m"
+		i=$((i + 1))
+	done
+	exit 1
+fi
+exe=$(get agent_exe)
+if [ -z "$exe" ]; then
+	echo "re-chat: prep failed; see its log in the job directory"
+	exit 1
+fi
+
+# The guest holds only a placeholder token; the proxy swaps it for the key.
+# A bearer token (ANTHROPIC_AUTH_TOKEN), unlike ANTHROPIC_API_KEY, needs no
+# approval on first use.
+export ANTHROPIC_BASE_URL=http://machbox.internal
+export ANTHROPIC_AUTH_TOKEN=machbox
+unset ANTHROPIC_API_KEY # it would win over the token, and ask
+export CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 # egress none: they would only hang
+export DISABLE_AUTOUPDATER=1
+
+arch=$(get arch)
+mcp=$(plutil -extract mcp json -o - "$t" 2>/dev/null | tr -d '[]"' | sed 's/,/, /g')
+echo "machbox-re: $(get name)${arch:+ ($arch)}, Claude Code; MCP: ${mcp:-none}"
+echo "When you exit, the findings go to notes.md; the rest of this VM is discarded."
+
+SUMMARY="The session is over. Write its findings to notes.md, in the working
+directory, for the person to keep: what the target is and does, the functions and
+data that matter with their addresses, and open questions; mark guesses as
+guesses. Keep what notes.md already has that still holds. Write in the language
+the person wrote in. Reply with one line once it is written."
+
+# No permission prompts: the VM is offline and discarded, the sandbox
+# --dangerously-skip-permissions is meant for; --settings skips bypass
+# mode's own warning, which a project's settings cannot.
+model=$(get model)
+agent() {
+	"$exe" --mcp-config mcp.json --strict-mcp-config --dangerously-skip-permissions \
+		--settings '{"skipDangerousModePermissionPrompt":true}' ${model:+--model "$model"} "$@"
+}
+
+# Ctrl-C belongs to the agent; here it only skips the summary. (A trap,
+# unlike an ignored signal, is not passed on to the agent.)
+trap : INT
+agent "$@"
+
+# A conversation file newer than prep's: there was one to summarize.
+if [ -n "$(find "$HOME/.claude/projects" -name '*.jsonl' -newer "$t" 2>/dev/null | head -n 1)" ]; then
+	echo "re-chat: summarizing the findings into notes.md (Ctrl-C skips)..."
+	agent --continue -p "$SUMMARY" >/dev/null
+	if [ -s notes.md ]; then
+		echo "re-chat: the findings are in notes.md"
+	else
+		echo "re-chat: no summary; notes.md is empty"
+	fi
+fi

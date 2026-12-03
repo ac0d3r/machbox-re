@@ -1,0 +1,312 @@
+#!/usr/bin/python3 -I
+"""machbox-re's guest tool. Steps run it as root, in the job's workdir.
+
+  retool prep -o <target.json> -a <arch> [-m <model>] <sample>
+  retool session -o <session.jsonl>
+
+The plugin installs nothing: prep finds the agent and the MCP servers the
+baseline has and writes the session's files; tools/re-chat, the session,
+starts the agent from target.json.
+
+/usr/bin/python3 is the Command Line Tools' (the plugin requires `clt`):
+Python 3.9, standard library only.
+"""
+
+import argparse
+import hashlib
+import json
+import os
+import plistlib
+import pwd
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+from typing import List, NamedTuple, Optional, Tuple
+
+# -I leaves the script's directory off sys.path; the modules are next to it. The
+# plugin's share is read-only, and dist must not pick up __pycache__.
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+
+import radare2  # noqa: E402
+from agents import AGENTS, Agent  # noqa: E402
+from common import Fail, Server, User, find_exe  # noqa: E402
+
+SERVERS = (radare2,)  # MCP server modules, each with detect(user) -> Optional[Server]
+
+
+CMD = ""
+
+
+def log(msg: str) -> None:
+    print(f"retool {CMD}: {msg}", flush=True)
+
+
+def run(argv: List[str], **kw) -> subprocess.CompletedProcess:
+    return subprocess.run(argv, check=True, text=True, **kw)
+
+
+# --- target -------------------------------------------------------------------
+
+
+def resolve_exe(sample: Path) -> Path:
+    """The file to analyze: sample, or an app bundle's main executable.
+    The sample is untrusted: no symlink may lead out of it, since prep, as
+    root, copies what it finds where the session can read it."""
+    if sample.is_symlink():
+        raise Fail(f"{sample}: a symlink")
+    if not sample.is_dir():
+        if not sample.is_file():
+            raise Fail(f"{sample}: not a regular file")
+        return sample
+    root = sample.resolve()
+    info = (sample / "Contents" / "Info.plist").resolve()
+    if root not in info.parents:
+        raise Fail(f"{sample}: its Info.plist leads out of the bundle")
+    if not info.is_file():
+        raise Fail(f"{sample}: a directory, but not an app bundle")
+    try:
+        with info.open("rb") as f:
+            plist = plistlib.load(f)
+    except Exception as e:  # plistlib raises several kinds on bad input
+        raise Fail(f"{info}: unreadable ({e})") from None
+    name = plist.get("CFBundleExecutable") if isinstance(plist, dict) else None
+    if not isinstance(name, str) or not name or "/" in name:
+        raise Fail(f"{info}: no usable CFBundleExecutable")
+    exe = (sample / "Contents" / "MacOS" / name).resolve()
+    if root not in exe.parents:
+        raise Fail(f"{sample}: its executable {name} leads out of the bundle")
+    if not exe.is_file():
+        raise Fail(f"{exe}: not a regular file")
+    return exe
+
+
+def archs_of(exe: Path) -> List[str]:
+    """The architectures of a Mach-O; none for anything else (ELF, PE...),
+    which lipo refuses."""
+    p = subprocess.run(["lipo", "-archs", str(exe)], text=True,
+                       stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    return p.stdout.split() if p.returncode == 0 else []
+
+
+def is_fat(path: Path) -> bool:
+    """Whether a Mach-O is universal, even with one slice."""
+    with path.open("rb") as f:
+        return f.read(4) in (b"\xca\xfe\xba\xbe", b"\xca\xfe\xba\xbf")
+
+
+def file_type(path: Path) -> str:
+    """What file(1) says it is, for the agent."""
+    p = subprocess.run(["file", "-b", str(path)], text=True,
+                       stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    return p.stdout.strip() or "unknown"
+
+
+def pick_arch(archs: List[str], want: str) -> str:
+    if want == "auto":
+        for a in ("arm64", "arm64e"):
+            if a in archs:
+                return a
+        return archs[0]
+    if want not in archs:
+        raise Fail(f"no {want} slice (it has: {' '.join(archs)})")
+    return want
+
+
+def plain(text: str, limit: int = 200) -> str:
+    """Text the sample controls (its path, what file(1) reads in it), made
+    safe for CLAUDE.md: one line, no backticks, bounded. The agent runs
+    without permission prompts, so the sample must not add instructions."""
+    s = " ".join(re.sub(r"[\x00-\x1f\x7f`]", " ", text).split())
+    return s[:limit] + ("..." if len(s) > limit else "")
+
+
+def safe_name(name: str) -> str:
+    """A file name safe in paths and messages."""
+    s = re.sub(r"[^A-Za-z0-9._-]", "_", name).lstrip(".")
+    return s or "target"
+
+
+def sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+# --- baseline -------------------------------------------------------------------
+
+
+class Baseline(NamedTuple):
+    """What the guest has, found by discover()."""
+    user: User
+    agent: Optional[Agent]  # None when none was found
+    agent_exe: str
+    servers: List[Server]
+    missing: List[str]
+
+
+def console_user() -> User:
+    try:
+        pw = pwd.getpwuid(os.stat("/dev/console").st_uid)
+    except (OSError, KeyError):
+        raise Fail("no console user; the baseline needs automatic login") from None
+    if pw.pw_uid == 0 or not re.fullmatch(r"[A-Za-z0-9._-]+", pw.pw_name):
+        raise Fail("no console user; the baseline needs automatic login")
+    return User(pw.pw_name, pw.pw_uid, pw.pw_gid, pw.pw_dir)
+
+
+def find_agent(user: User) -> Tuple[Optional[Agent], str]:
+    """The agent to start, the first the baseline has, and its executable."""
+    for agent in AGENTS:
+        exe = find_exe(agent.exe, user.home)
+        if exe:
+            return agent, exe
+    return None, ""
+
+
+def discover() -> Baseline:
+    user = console_user()
+    agent, exe = find_agent(user)
+    missing = []
+    if not agent:
+        names = " or ".join(a.name for a in AGENTS)
+        missing.append(f"an agent: {names}, installed for {user.name}")
+    servers = [s for s in (m.detect(user) for m in SERVERS) if s]  # missing ones are fine
+    return Baseline(user, agent, exe, servers, missing)
+
+
+def unquarantine(exe: str) -> None:
+    real = os.path.realpath(exe)
+    p = subprocess.run(["xattr", "-d", "com.apple.quarantine", real],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if p.returncode == 0:
+        log(f"cleared quarantine on {real}")
+
+
+# --- session files ----------------------------------------------------------------
+
+
+def instructions(t: dict, servers: List[Server]) -> str:
+    """CLAUDE.md: the target and the MCP servers found, then the workflow's
+    own rules (RE_PROMPT in plugin.yml)."""
+    if servers:
+        tools = "MCP servers:\n" + "".join(f"  - `{s.name}`: {s.about}\n" for s in servers)
+    else:
+        tools = "MCP servers: none in this baseline\n"
+    if t["arch"]:
+        slice_ = f"- Slice: {t['arch']}, of the original's {' '.join(t['archs'])}\n"
+    else:
+        slice_ = ""
+    text = f"""# Reverse engineering session
+
+You are helping a person reverse engineer a binary, interactively, in a
+disposable macOS VM with no internet access. It can be any format: Mach-O,
+ELF, PE, or something else.
+
+- Target: `{t['target']}`
+- Format: {plain(t['format'])}
+{slice_}- Original: `{plain(t['sample'])}`
+- SHA-256: `{t['sha256']}`
+- {tools}"""
+    prompt = os.environ.get("RE_PROMPT", "").strip()
+    return text + (f"\n{prompt}\n" if prompt else "")
+
+
+# --- commands -------------------------------------------------------------------
+
+
+def prep(a: argparse.Namespace) -> None:
+    wd = Path.cwd()
+    (wd / "target").mkdir(exist_ok=True)
+
+    sample = Path(a.sample)
+    exe = resolve_exe(sample)
+    archs = archs_of(exe)  # Mach-O: one slice is analyzed; anything else as it is
+    arch = ""
+    if archs:
+        try:
+            arch = pick_arch(archs, a.arch)
+        except Fail as e:
+            raise Fail(f"{exe}: {e}") from None
+    elif a.arch != "auto":
+        raise Fail(f"{exe}: not Mach-O; --arch picks a slice of a Mach-O only")
+    name = safe_name(exe.name)
+    target = wd / "target" / name
+    if archs and is_fat(exe):
+        run(["lipo", "-thin", arch, "-output", str(target), str(exe)])
+    else:
+        shutil.copyfile(exe, target)
+    target.chmod(0o644)  # analyzed, never run
+    t = {"model": a.model, "name": name, "target": str(target), "sample": str(sample),
+         "format": file_type(target), "arch": arch, "archs": archs, "sha256": sha256(target)}
+    log(f"target {name}: {t['format']}" + (f" ({arch} of: {' '.join(archs)})" if arch else "") +
+        f", sha256 {t['sha256']}")
+
+    b = discover()
+    names = [s.name for s in b.servers]
+    t.update(user=b.user.name, agent=b.agent.name if b.agent else "", agent_exe=b.agent_exe,
+             mcp=names, missing=b.missing)
+    log(f"agent: {t['agent'] or 'none'}; MCP servers: {', '.join(names) or 'none'}")
+
+    if b.agent:
+        unquarantine(b.agent_exe)
+        b.agent.prepare(wd, b.user, b.servers, instructions(t, b.servers))
+
+    with open(a.output, "w") as f:
+        json.dump(t, f, indent=2)
+        f.write("\n")
+    if b.missing:
+        raise Fail("missing:\n" + "".join(f"  - {m}\n" for m in b.missing).rstrip("\n"))
+    log(f"ready; the session runs {b.agent_exe}")
+
+
+def session(a: argparse.Namespace) -> None:
+    """Saves what the agents kept of the session in this workdir, the
+    conversations one after another (each line has its sessionId); empty
+    when there was none, e.g. the session never started."""
+    wd = Path.cwd()
+    user = console_user()
+    files = [f for ag in AGENTS for f in ag.conversations(wd, user)]
+    with open(a.output, "wb") as out:
+        for f in files:
+            data = f.read_bytes()
+            out.write(data if not data or data.endswith(b"\n") else data + b"\n")
+    log(f"{len(files)} conversation(s) saved" if files else "no conversation to save")
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    global CMD
+    p = argparse.ArgumentParser(prog="retool")
+    sub = p.add_subparsers(dest="cmd", required=True)
+    s = sub.add_parser("prep", help="pick the target, check the baseline, write the session files")
+    s.add_argument("-o", dest="output", required=True, help="target.json to write")
+    s.add_argument("-a", dest="arch", default="auto", help="slice of a universal Mach-O, or auto")
+    s.add_argument("-m", "--model", dest="model", default="", help="model for the agent; empty: its default")
+    s.add_argument("sample", help="a binary (Mach-O, ELF, PE...) or a .app bundle")
+    s.set_defaults(func=prep)
+    s = sub.add_parser("session", help="save the agent's conversations from the session")
+    s.add_argument("-o", dest="output", required=True, help="session.jsonl to write")
+    s.set_defaults(func=session)
+    a = p.parse_args(argv)
+    CMD = a.cmd
+    try:
+        a.func(a)
+    except Fail as e:
+        print(f"retool {CMD}: {e}", file=sys.stderr)
+        return 1
+    except subprocess.CalledProcessError as e:
+        print(f"retool {CMD}: {shlex.join(e.cmd)}: exit status {e.returncode}", file=sys.stderr)
+        return 1
+    except OSError as e:
+        print(f"retool {CMD}: {e}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

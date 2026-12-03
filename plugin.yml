@@ -1,0 +1,50 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/ac0d3r/machbox/main/docs/plugin.schema.json
+# Reverse engineering binaries with an AI agent (see README.md).
+manifest_version: 1
+name: re
+version: 0.0.0 # releases set it from the tag vX.Y.Z
+requires:
+  macos: ">=13.0"
+  features: [clt]
+
+workflows:
+  re-chat:
+    inputs:
+      sample: { type: file, required: true, description: "a binary (Mach-O, ELF, PE...), or a .app bundle (its main executable)" }
+      arch:   { values: [auto, arm64, arm64e, x86_64], default: auto, description: "slice of a universal Mach-O; auto: arm64, else arm64e, else the first" }
+      model:  { description: "model for the agent; empty: its default" }
+    env:
+      # Appended to the CLAUDE.md prep writes, after the target and the MCP
+      # servers it found.
+      RE_PROMPT: |
+        ## Rules
+
+        - Static analysis only: never execute the target, or anything extracted from it.
+        - Start from the facts: format, architecture, entry points, imports, sections,
+          strings; then the functions that matter.
+        - Prefer the MCP tools for disassembly and decompilation. Read-only shell tools
+          are fine for metadata: `file`, `strings`, `nm`, `objdump`; for Mach-O also
+          `otool`, `codesign -dvvv --entitlements -`, `plutil`.
+        - Back every claim with addresses and the code or data that shows it; mark
+          guesses as guesses.
+        - When you rename a function or variable, or retype one, say why in a comment.
+        - Answer in the language the person writes in.
+    network: gateway
+    ai_proxy:
+      upstream: https://api.deepseek.com/anthropic
+      key_env: LLM_API_KEY
+    steps:
+      - id: prep
+        run: [tools/retool, prep, -o, "${{ output }}", -a, "${{ inputs.arch }}", "--model=${{ inputs.model }}", --, "${{ inputs.sample }}"]
+        output: target.json
+        timeout: 2m
+      - id: re-chat
+        attach: [tools/re-chat, "${{ steps.prep.output }}"]
+        output: notes.md # the findings: re-chat has the agent summarize them at exit
+        when: always
+      # The conversation, out of the agent's files, to the job directory.
+      - id: session
+        run: [tools/retool, session, -o, "${{ output }}"]
+        output: session.jsonl
+        timeout: 1m
+        when: always
