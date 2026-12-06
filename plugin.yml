@@ -30,9 +30,12 @@ workflows:
         - When you rename a function or variable, or retype one, say why in a comment.
         - Answer in the language the person writes in.
     network: gateway
-    ai_proxy:
-      upstream: https://api.deepseek.com/anthropic
-      key_env: LLM_API_KEY
+    proxies:
+      # tools/re-chat sends a placeholder bearer token, which the host swaps
+      # for the key.
+      - host: machbox.internal
+        upstream: https://api.deepseek.com/anthropic
+        auth: { header: Authorization, prefix: "Bearer ", env: LLM_API_KEY }
     steps:
       - id: prep
         run: [tools/retool, prep, -o, "${{ output }}", -a, "${{ inputs.arch }}", "--model=${{ inputs.model }}", --, "${{ inputs.sample }}"]

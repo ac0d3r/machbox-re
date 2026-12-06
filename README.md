@@ -22,7 +22,7 @@ machbox run re re-chat ./Some.app --arch x86_64 --model deepseek-flash
 | `arch` | slice of a universal Mach-O; `auto`: arm64, else arm64e, else the first |
 | `model` | the agent's model; empty: its default |
 
-The VM has no internet: it reaches only machbox's AI proxy, which adds the key. The proxy goes to DeepSeek's Anthropic-compatible API (`https://api.deepseek.com/anthropic`); for another provider, change `ai_proxy.upstream` in the installed `plugin.yml`, e.g. to `https://api.anthropic.com`, and put that provider's key in `LLM_API_KEY`.
+The VM has no internet: it reaches only machbox's proxy at `machbox.internal`, which adds the key. The proxy goes to DeepSeek's Anthropic-compatible API (`https://api.deepseek.com/anthropic`); for another provider, change the proxy's `upstream` in the installed `plugin.yml` and put that provider's key in `LLM_API_KEY`. For Anthropic's own API, which takes API keys in `x-api-key`, set `upstream: https://api.anthropic.com` and `auth: { type: anthropic, env: LLM_API_KEY }`.
 
 When you exit, the agent summarizes its findings into `notes.md`. It and the conversation, `session.jsonl`, are kept in the job directory; the rest of the VM is discarded. The agent's rules are `RE_PROMPT` in `plugin.yml`.
 
