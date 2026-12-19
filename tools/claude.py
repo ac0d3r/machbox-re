@@ -1,27 +1,18 @@
-"""The agents retool can set up. Each is an Agent: its executable,
-prepare() writing its files in the workdir, and conversations() finding
-what it kept of the session. retool takes the first in AGENTS the baseline
-has; tools/re-chat, the session, starts it."""
+"""Claude Code, the session's agent: writing its files in the workdir, and
+finding what it kept of the session. tools/re-chat starts it."""
 
 import json
 import os
 from pathlib import Path
-from typing import Callable, List, NamedTuple
+from typing import List
 
 from common import Server, User, mcp_json, write
 
-
-class Agent(NamedTuple):
-    name: str
-    exe: str
-    prepare: Callable[[Path, User, List[Server], str], None]  # (wd, user, servers, instructions)
-    conversations: Callable[[Path, User], List[Path]]  # (wd, user) -> its .jsonl files, oldest first
+NAME = "Claude Code"
+EXE = "claude"
 
 
-# --- Claude Code
-
-
-def claude_skip_first_run(wd: Path, user: User) -> None:
+def skip_first_run(wd: Path, user: User) -> None:
     """Mark onboarding done and the workdir trusted in the user's
     ~/.claude.json, which every run starts afresh from the baseline. The
     trust key is documented (permissions: workspace trust); the onboarding
@@ -46,25 +37,25 @@ def claude_skip_first_run(wd: Path, user: User) -> None:
     os.lchown(path, user.uid, user.gid)
 
 
-def claude_prepare(wd: Path, user: User, servers: List[Server], instructions: str) -> None:
-    claude_skip_first_run(wd, user)
+def prepare(wd: Path, user: User, servers: List[Server], instructions: str) -> None:
+    skip_first_run(wd, user)
     write(wd / "mcp.json", mcp_json(servers))
     write(wd / "CLAUDE.md", instructions)
 
 
-def claude_conversations(wd: Path, user: User) -> List[Path]:
-    """The conversations Claude Code kept in ~/.claude/projects/<dir>/<id>.jsonl
-    for a session in wd: a new one per /clear. The directory's name is not
-    documented, so a file is picked by the cwd its lines record."""
+def conversations(wd: Path, home: str) -> List[Path]:
+    """The conversations Claude Code kept in <home>/.claude/projects/<dir>/<id>.jsonl
+    for a session in wd, oldest first: a new one per /clear. The directory's
+    name is not documented, so a file is picked by the cwd its lines record."""
     want = os.path.realpath(wd)
     found = []
-    for f in (Path(user.home) / ".claude" / "projects").glob("*/*.jsonl"):
-        if f.is_file() and not f.is_symlink() and claude_cwd(f) == want:
+    for f in (Path(home) / ".claude" / "projects").glob("*/*.jsonl"):
+        if f.is_file() and not f.is_symlink() and cwd_of(f) == want:
             found.append(f)
     return sorted(found, key=lambda f: f.stat().st_mtime)
 
 
-def claude_cwd(f: Path) -> str:
+def cwd_of(f: Path) -> str:
     """The real path of the first cwd a conversation file records, or ""."""
     try:
         with open(f, errors="replace") as lines:
@@ -78,8 +69,3 @@ def claude_cwd(f: Path) -> str:
     except OSError:
         pass
     return ""
-
-
-AGENTS = [
-    Agent("claude", "claude", claude_prepare, claude_conversations),
-]

@@ -4,7 +4,7 @@
   retool prep -o <target.json> -a <arch> [-m <model>] <sample>
   retool session -o <session.jsonl>
 
-The plugin installs nothing: prep finds the agent and the MCP servers the
+The plugin installs nothing: prep finds Claude Code and the MCP servers the
 baseline has and writes the session's files; tools/re-chat, the session,
 starts the agent from target.json.
 
@@ -24,15 +24,15 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
-from typing import List, NamedTuple, Optional, Tuple
+from typing import List, Optional
 
 # -I leaves the script's directory off sys.path; the modules are next to it. The
 # plugin's share is read-only, and dist must not pick up __pycache__.
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 
+import claude  # noqa: E402
 import radare2  # noqa: E402
-from agents import AGENTS, Agent  # noqa: E402
 from common import Fail, Server, User, find_exe  # noqa: E402
 
 SERVERS = (radare2,)  # MCP server modules, each with detect(user) -> Optional[Server]
@@ -43,10 +43,6 @@ CMD = ""
 
 def log(msg: str) -> None:
     print(f"retool {CMD}: {msg}", flush=True)
-
-
-def run(argv: List[str], **kw) -> subprocess.CompletedProcess:
-    return subprocess.run(argv, check=True, text=True, **kw)
 
 
 # --- target -------------------------------------------------------------------
@@ -141,15 +137,6 @@ def sha256(path: Path) -> str:
 # --- baseline -------------------------------------------------------------------
 
 
-class Baseline(NamedTuple):
-    """What the guest has, found by discover()."""
-    user: User
-    agent: Optional[Agent]  # None when none was found
-    agent_exe: str
-    servers: List[Server]
-    missing: List[str]
-
-
 def console_user() -> User:
     try:
         pw = pwd.getpwuid(os.stat("/dev/console").st_uid)
@@ -158,26 +145,6 @@ def console_user() -> User:
     if pw.pw_uid == 0 or not re.fullmatch(r"[A-Za-z0-9._-]+", pw.pw_name):
         raise Fail("no console user; the baseline needs automatic login")
     return User(pw.pw_name, pw.pw_uid, pw.pw_gid, pw.pw_dir)
-
-
-def find_agent(user: User) -> Tuple[Optional[Agent], str]:
-    """The agent to start, the first the baseline has, and its executable."""
-    for agent in AGENTS:
-        exe = find_exe(agent.exe, user.home)
-        if exe:
-            return agent, exe
-    return None, ""
-
-
-def discover() -> Baseline:
-    user = console_user()
-    agent, exe = find_agent(user)
-    missing = []
-    if not agent:
-        names = " or ".join(a.name for a in AGENTS)
-        missing.append(f"an agent: {names}, installed for {user.name}")
-    servers = [s for s in (m.detect(user) for m in SERVERS) if s]  # missing ones are fine
-    return Baseline(user, agent, exe, servers, missing)
 
 
 def unquarantine(exe: str) -> None:
@@ -238,7 +205,7 @@ def prep(a: argparse.Namespace) -> None:
     name = safe_name(exe.name)
     target = wd / "target" / name
     if archs and is_fat(exe):
-        run(["lipo", "-thin", arch, "-output", str(target), str(exe)])
+        subprocess.run(["lipo", "-thin", arch, "-output", str(target), str(exe)], check=True)
     else:
         shutil.copyfile(exe, target)
     target.chmod(0o644)  # analyzed, never run
@@ -247,31 +214,30 @@ def prep(a: argparse.Namespace) -> None:
     log(f"target {name}: {t['format']}" + (f" ({arch} of: {' '.join(archs)})" if arch else "") +
         f", sha256 {t['sha256']}")
 
-    b = discover()
-    names = [s.name for s in b.servers]
-    t.update(user=b.user.name, agent=b.agent.name if b.agent else "", agent_exe=b.agent_exe,
-             mcp=names, missing=b.missing)
-    log(f"agent: {t['agent'] or 'none'}; MCP servers: {', '.join(names) or 'none'}")
+    user = console_user()
+    agent_exe = find_exe(claude.EXE, user.home)
+    servers = [s for s in (m.detect(user) for m in SERVERS) if s]  # missing ones are fine
+    names = [s.name for s in servers]
+    t.update(user=user.name, agent_exe=agent_exe, mcp=names)
+    log(f"agent: {agent_exe or 'none'}; MCP servers: {', '.join(names) or 'none'}")
 
-    if b.agent:
-        unquarantine(b.agent_exe)
-        b.agent.prepare(wd, b.user, b.servers, instructions(t, b.servers))
+    if agent_exe:
+        unquarantine(agent_exe)
+        claude.prepare(wd, user, servers, instructions(t, servers))
 
     with open(a.output, "w") as f:
         json.dump(t, f, indent=2)
         f.write("\n")
-    if b.missing:
-        raise Fail("missing:\n" + "".join(f"  - {m}\n" for m in b.missing).rstrip("\n"))
-    log(f"ready; the session runs {b.agent_exe}")
+    if not agent_exe:  # re-chat tells the person, from target.json
+        raise Fail(f"no {claude.NAME} ({claude.EXE}) installed for {user.name}")
+    log(f"ready; the session runs {agent_exe}")
 
 
 def session(a: argparse.Namespace) -> None:
-    """Saves what the agents kept of the session in this workdir, the
+    """Saves what Claude Code kept of the session in this workdir, the
     conversations one after another (each line has its sessionId); empty
     when there was none, e.g. the session never started."""
-    wd = Path.cwd()
-    user = console_user()
-    files = [f for ag in AGENTS for f in ag.conversations(wd, user)]
+    files = claude.conversations(Path.cwd(), console_user().home)
     with open(a.output, "wb") as out:
         for f in files:
             data = f.read_bytes()
@@ -296,13 +262,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     CMD = a.cmd
     try:
         a.func(a)
-    except Fail as e:
-        print(f"retool {CMD}: {e}", file=sys.stderr)
-        return 1
     except subprocess.CalledProcessError as e:
         print(f"retool {CMD}: {shlex.join(e.cmd)}: exit status {e.returncode}", file=sys.stderr)
         return 1
-    except OSError as e:
+    except (Fail, OSError) as e:
         print(f"retool {CMD}: {e}", file=sys.stderr)
         return 1
     return 0

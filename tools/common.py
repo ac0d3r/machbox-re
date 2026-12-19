@@ -1,4 +1,4 @@
-"""Helpers the server and agent modules share."""
+"""Helpers the server modules and tools/claude.py share."""
 
 import json
 import os

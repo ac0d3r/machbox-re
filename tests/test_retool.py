@@ -25,7 +25,7 @@ _spec = importlib.util.spec_from_loader("retool", _loader)
 retool = importlib.util.module_from_spec(_spec)
 _loader.exec_module(retool)
 
-agents = sys.modules["agents"]  # retool's import of tools/agents.py
+claude = sys.modules["claude"]  # retool's import of tools/claude.py
 
 SAMPLE = "/bin/ls"
 
@@ -127,28 +127,21 @@ class TestText(unittest.TestCase):
 class TestReChat(TempDir):
     """tools/re-chat, the session: the agent from what prep wrote in the workdir."""
 
-    def re_chat(self, target: dict, *args: str, converse: bool = False) -> subprocess.CompletedProcess:
-        """Runs tools/re-chat with HOME in the temp dir; with converse, the
-        agent leaves a conversation file, as Claude Code does."""
-        t = self.dir / "target.json"
-        t.write_text(json.dumps(target))
-        os.utime(t, (1, 1))  # older than anything the agent writes
+    def re_chat(self, target: dict) -> subprocess.CompletedProcess:
+        """Runs tools/re-chat with HOME in the temp dir."""
+        (self.dir / "target.json").write_text(json.dumps(target))
         env = dict(os.environ, HOME=str(self.dir), ANTHROPIC_API_KEY="sk-real",
-                   CALLS=str(self.dir / "calls"), CONVERSE="1" if converse else "")
-        return subprocess.run([str(ROOT / "tools" / "re-chat"), "target.json", *args], cwd=self.dir, env=env,
+                   CALLS=str(self.dir / "calls"))
+        return subprocess.run([str(ROOT / "tools" / "re-chat"), "target.json"], cwd=self.dir, env=env,
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
 
     def fake_agent(self) -> str:
         """An agent that logs each call (argv, one per line, then its proxy
-        env) to $CALLS; with $CONVERSE, it leaves a conversation, and in
-        print mode (-p) writes notes.md."""
+        env) to $CALLS."""
         exe = self.dir / "bin" / "claude"
         exe.parent.mkdir()
         exe.write_text("""#!/bin/sh
 { printf '%s\\n' "$@"; echo "env $ANTHROPIC_BASE_URL $ANTHROPIC_AUTH_TOKEN ${ANTHROPIC_API_KEY-unset}"; echo ---; } >>"$CALLS"
-[ -n "$CONVERSE" ] || exit 0
-mkdir -p "$HOME/.claude/projects/p" && echo '{}' >"$HOME/.claude/projects/p/a.jsonl"
-for a; do [ "$a" = -p ] && echo "# findings" >notes.md && echo "written"; done
 exit 0
 """)
         exe.chmod(0o755)
@@ -162,28 +155,12 @@ exit 0
     ENV = "env http://machbox.internal machbox unset"
 
     def test_starts_agent(self):
-        """No conversation: the agent once, nothing to summarize."""
+        """The agent, once, with the session's flags."""
         p = self.re_chat({"agent_exe": self.fake_agent(), "name": "ls", "arch": "arm64",
-                          "mcp": ["r2", "x"], "model": "deepseek flash", "missing": []}, "--resume", "x")
+                          "mcp": ["r2", "x"], "model": "deepseek flash"})
         self.assertEqual(p.returncode, 0, p.stdout)
         self.assertEqual(p.stdout.splitlines()[0], "machbox-re: ls (arm64), Claude Code; MCP: r2, x")
-        self.assertNotIn("summariz", p.stdout)
-        self.assertEqual(self.calls(), [self.FLAGS + ["--model", "deepseek flash", "--resume", "x", self.ENV]])
-        self.assertEqual((self.dir / "notes.md").read_text(), "")
-
-    def test_summary(self):
-        """After a conversation, the agent summarizes it into notes.md: the
-        model, but not the session's arguments, carried over."""
-        p = self.re_chat({"agent_exe": self.fake_agent(), "name": "ls", "model": "m", "missing": []},
-                         "--resume", "x", converse=True)
-        self.assertEqual(p.returncode, 0, p.stdout)
-        session, summary = self.calls()
-        self.assertEqual(session, self.FLAGS + ["--model", "m", "--resume", "x", self.ENV])
-        self.assertEqual(summary[:len(self.FLAGS) + 4], self.FLAGS + ["--model", "m", "--continue", "-p"])
-        self.assertIn("notes.md", summary[len(self.FLAGS) + 4])
-        self.assertNotIn("written", p.stdout)  # the agent's reply is not shown
-        self.assertTrue(p.stdout.endswith("re-chat: the findings are in notes.md\n"), p.stdout)
-        self.assertEqual((self.dir / "notes.md").read_text(), "# findings\n")
+        self.assertEqual(self.calls(), [self.FLAGS + ["--model", "deepseek flash", self.ENV]])
 
     def test_default_model(self):
         p = self.re_chat({"agent_exe": self.fake_agent(), "name": "a.exe", "arch": "", "mcp": [], "model": ""})
@@ -196,14 +173,12 @@ exit 0
         p = subprocess.run([str(ROOT / "tools" / "re-chat"), "target.json"], cwd=self.dir,
                            stdout=subprocess.PIPE, text=True)
         self.assertEqual((p.returncode, p.stdout), (1, "re-chat: prep failed; see its log in the job directory\n"))
-        self.assertTrue((self.dir / "notes.md").is_file())  # the step's output, even then
 
-    def test_missing(self):
-        """What the baseline lacks, listed; the agent does not start, even if found."""
-        p = self.re_chat({"agent_exe": self.fake_agent(), "name": "ls",
-                     "missing": ["an agent: claude, installed for u", "x"]})
-        self.assertEqual((p.returncode, p.stdout), (1, "re-chat: this baseline is missing what machbox-re needs:\n"
-                                                       "  - an agent: claude, installed for u\n  - x\n"))
+    def test_no_agent(self):
+        """prep wrote target.json, but the baseline has no claude."""
+        p = self.re_chat({"agent_exe": "", "name": "ls", "user": "u"})
+        self.assertEqual((p.returncode, p.stdout),
+                         (1, "re-chat: this baseline has no Claude Code (claude) installed for u\n"))
 
 
 class TestSession(TempDir):
@@ -212,7 +187,7 @@ class TestSession(TempDir):
         self.wd = self.dir / "work"
         self.wd.mkdir()
         self.projects = self.dir / ".claude" / "projects"
-        self.user = retool.User("u", 0, 0, str(self.dir))
+        self.home = str(self.dir)
 
     def conversation(self, name: str, cwd: Path, mtime: int) -> Path:
         f = self.projects / "some-dir" / name
@@ -226,10 +201,10 @@ class TestSession(TempDir):
         first = self.conversation("a.jsonl", self.wd, 100)
         self.conversation("other.jsonl", self.dir, 150)  # another directory's
         (self.projects / "some-dir" / "a").mkdir()  # subagents live below; not ours
-        self.assertEqual(agents.claude_conversations(self.wd, self.user), [first, later])
+        self.assertEqual(claude.conversations(self.wd, self.home), [first, later])
 
     def test_claude_conversations_none(self):
-        self.assertEqual(agents.claude_conversations(self.wd, self.user), [])
+        self.assertEqual(claude.conversations(self.wd, self.home), [])
 
 
 class TestManifest(unittest.TestCase):

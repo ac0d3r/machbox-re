@@ -43,7 +43,6 @@ workflows:
         timeout: 2m
       - id: re-chat
         attach: [tools/re-chat, "${{ steps.prep.output }}"]
-        output: notes.md # the findings: re-chat has the agent summarize them at exit
         when: always
       # The conversation, out of the agent's files, to the job directory.
       - id: session
