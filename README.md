@@ -24,7 +24,7 @@ machbox run re re-chat ./Some.app --arch x86_64 --model deepseek-flash
 
 The VM has no internet: it reaches only machbox's proxy at `machbox.internal`, which adds the key. The proxy goes to DeepSeek's Anthropic-compatible API (`https://api.deepseek.com/anthropic`); for another provider, change the proxy's `upstream` in the installed `plugin.yml` and put that provider's key in `LLM_API_KEY`. For Anthropic's own API, which takes API keys in `x-api-key`, set `upstream: https://api.anthropic.com` and `auth: { type: anthropic, env: LLM_API_KEY }`.
 
-When you exit, the agent summarizes its findings into `notes.md`. It and the conversation, `session.jsonl`, are kept in the job directory; the rest of the VM is discarded. The agent's rules are `RE_PROMPT` in `plugin.yml`.
+When you exit, the conversation, `session.jsonl`, is kept in the job directory; the rest of the VM is discarded. The agent's rules are `RE_PROMPT` in `plugin.yml`.
 
 ## Baseline
 
@@ -39,7 +39,7 @@ The baseline also needs the Command Line Tools (`clt`).
 
 ## Develop
 
-`tools/retool` is Python 3.9, standard library only (the Command Line Tools' `/usr/bin/python3`); `tools/re-chat` is sh. `retool prep` writes the session's files, `target.json` among them; `tools/re-chat`, the session, starts the agent from it. Agents are in `tools/agents.py`; each MCP server has its own file, like `tools/radare2.py`, listed in `SERVERS` in `tools/retool`.
+`tools/retool` is Python 3.9, standard library only (the Command Line Tools' `/usr/bin/python3`); `tools/re-chat` is sh. `retool prep` writes the session's files, `target.json` among them; `tools/re-chat`, the session, starts the agent from it. Claude Code, the agent, is set up by `tools/claude.py`; each MCP server has its own file, like `tools/radare2.py`, listed in `SERVERS` in `tools/retool`.
 
 ```bash
 make test     # tests
