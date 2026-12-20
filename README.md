@@ -14,6 +14,7 @@ machbox plugin install https://github.com/ac0d3r/machbox-re
 export LLM_API_KEY=sk-...                # your DeepSeek key; stays on the host
 machbox run re re-chat ./sample
 machbox run re re-chat ./Some.app --arch x86_64 --model deepseek-flash
+machbox run re app-hunt ./Some.app --goal "Can an unprivileged process drive its helper?"   # macOS apps
 ```
 
 | Input | |
@@ -22,24 +23,35 @@ machbox run re re-chat ./Some.app --arch x86_64 --model deepseek-flash
 | `arch` | slice of a universal Mach-O; `auto`: arm64, else arm64e, else the first |
 | `model` | the agent's model; empty: its default |
 
-The VM has no internet: it reaches only machbox's proxy at `machbox.internal`, which adds the key. The proxy goes to DeepSeek's Anthropic-compatible API (`https://api.deepseek.com/anthropic`); for another provider, change the proxy's `upstream` in the installed `plugin.yml` and put that provider's key in `LLM_API_KEY`. For Anthropic's own API, which takes API keys in `x-api-key`, set `upstream: https://api.anthropic.com` and `auth: { type: anthropic, env: LLM_API_KEY }`.
+The VM has no internet, only machbox's proxy `machbox.internal`, which adds the key and forwards to DeepSeek's Anthropic-compatible API. For another provider, change the proxy's `upstream` in the installed `plugin.yml` and put its key in `LLM_API_KEY`; for Anthropic's API: `upstream: https://api.anthropic.com`, `auth: { type: anthropic, env: LLM_API_KEY }`.
 
-When you exit, the conversation, `session.jsonl`, is kept in the job directory; the rest of the VM is discarded. The agent's rules are `RE_PROMPT` in `plugin.yml`.
+The job directory keeps `session.jsonl` (re-chat's conversation) or `report.md` (app-hunt's answer); the VM is discarded. The agent's rules are `RE_PROMPT` in `plugin.yml`.
 
 ## Baseline
 
-The plugin installs nothing; it uses what it finds in the baseline. Install, as the user that logs in automatically, during `machbox vm setup`:
+The plugin installs nothing. Install, as the auto-login user, during `machbox vm setup`:
 
 | | Install |
 |-|---------|
 | Claude Code | [claude.ai/install.sh](https://docs.anthropic.com/claude-code), or Homebrew |
 | radare2 (optional, MCP `r2`) | `brew install radare2`, then `r2pm -Uci r2mcp` |
+| r2frida (optional, `app-hunt` runs the app) | `r2pm -ci r2frida` |
 
 The baseline also needs the Command Line Tools (`clt`).
 
+For r2frida to attach without a prompt, as an admin:
+
+```bash
+sudo DevToolsSecurity -enable
+sudo dseditgroup -o edit -a "$(whoami)" -t user _developer
+sudo security authorizationdb write system.privilege.taskport allow
+```
+
+r2frida injects only into arm64 programs, not arm64e (Apple's) or x86_64 under Rosetta; with SIP on, not into those with the hardened runtime either (`csrutil disable` in recovery mode).
+
 ## Develop
 
-`tools/retool` is Python 3.9, standard library only (the Command Line Tools' `/usr/bin/python3`); `tools/re-chat` is sh. `retool prep` writes the session's files, `target.json` among them; `tools/re-chat`, the session, starts the agent from it. Claude Code, the agent, is set up by `tools/claude.py`; each MCP server has its own file, like `tools/radare2.py`, listed in `SERVERS` in `tools/retool`.
+`tools/retool` runs every step; Python 3.9, standard library only (the Command Line Tools' `/usr/bin/python3`). `prep` writes the session files and `target.json`, `chat` and `goal` start the agent from it. `target.py` picks and slices the target, `recon.py` is `retool recon`, `claude.py` sets up and starts Claude Code, and each MCP server has a module, like `radare2.py`, listed in `SERVERS`.
 
 ```bash
 make test     # tests

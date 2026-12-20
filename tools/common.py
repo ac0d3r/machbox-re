@@ -1,10 +1,13 @@
-"""Helpers the server modules and tools/claude.py share."""
+"""Helpers the tools/ modules share."""
 
 import json
 import os
 import shutil
+import stat
 from pathlib import Path
-from typing import List, NamedTuple
+from typing import List, NamedTuple, Optional, Tuple, Union
+
+MAX_READ = 256 << 20  # bytes
 
 
 class Fail(Exception):
@@ -45,10 +48,39 @@ def as_user(user: User, argv: List[str]) -> List[str]:
     return ["sudo", "-n", "-H", "-u", user.name, "--"] + argv
 
 
-def write(path: Path, text: str, mode: int = 0o644) -> None:
+def write(path: Path, data: Union[str, bytes], mode: int = 0o644) -> None:
+    """data in path, with mode. prep writes as root, some of it in the
+    console user's home: so never through a symlink or into a file with
+    other links, and never readable beyond mode, not even briefly."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text)
-    path.chmod(mode)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, mode)
+    with open(fd, "wb") as f:
+        if os.fstat(fd).st_nlink > 1:
+            raise Fail(f"{path}: has other hard links; not written")
+        os.fchmod(fd, mode)  # an existing file keeps its own mode
+        f.truncate()
+        f.write(data.encode() if isinstance(data, str) else data)
+
+
+def read_own(path: Path, uid: int, limit: int = MAX_READ) -> Optional[Tuple[float, bytes]]:
+    """(mtime, contents) of a regular file uid owns, with no other hard link,
+    of at most limit bytes; None for anything else. Root reads with it what
+    the user could have planted: O_NOFOLLOW refuses a symlink, O_NONBLOCK
+    keeps a FIFO from blocking, and the checks are on the open file, so
+    swapping the path afterwards changes nothing."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return None
+    with open(fd, "rb") as f:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != uid or st.st_nlink != 1:
+            return None
+        try:
+            data = f.read(limit + 1)  # it may have grown since fstat
+        except OSError:
+            return None
+    return (st.st_mtime, data) if len(data) <= limit else None
 
 
 def mcp_json(servers: List[Server]) -> str:
