@@ -261,7 +261,7 @@ exit 0
 
     def goal(self, write_on: str, goal: str = "Does it phone home?") -> int:
         os.environ["WRITE_ON"] = write_on
-        return retool.main(["goal", "-o", "report.md", f"--goal={goal}", "target.json"])
+        return retool.main(["goal", "-o", "report.md", "--minutes=7", f"--goal={goal}", "target.json"])
 
     def prompts(self) -> list:
         calls = (self.dir / "calls").read_text().split("---\n")[:-1]
@@ -272,7 +272,8 @@ exit 0
         prompts = self.prompts()
         self.assertEqual(len(prompts), 1)
         self.assertTrue(prompts[0].startswith("/goal Does it phone home?\n"))
-        self.assertIn("run `wc -l report.md`", prompts[0])
+        self.assertIn("with `cat report.md`", prompts[0])
+        self.assertIn("once 7\nminutes have passed", prompts[0])
 
     def test_no_report(self):
         self.assertEqual(self.goal("99"), 1)

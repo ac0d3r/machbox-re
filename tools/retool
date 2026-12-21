@@ -3,7 +3,7 @@
 
   retool prep -o <target.json> -a <arch> [-m <model>] [--recon <recon.json>] [--r2frida] <sample>
   retool recon -o <recon.json> <sample>
-  retool goal -o <report.md> --goal <goal> <target.json>
+  retool goal -o <report.md> --minutes <n> --goal <goal> <target.json>
   retool chat <target.json>
   retool session -o <session.jsonl>
 
@@ -159,16 +159,19 @@ def recon_cmd(a: argparse.Namespace) -> None:
 GOAL_MAX = 4000  # /goal's limit on the condition
 
 
-def goal_condition(goal: str, report: str) -> str:
+def goal_condition(goal: str, report: str, minutes: int) -> str:
     """/goal's text, the task and the condition at once. Its evaluator reads
     only the conversation, so the agent is to show the report there."""
     return f"""{goal.strip()}
 
-Done when {report}, in the working directory, answers this in Markdown: the
-answer first, then the evidence for each claim (addresses, the code or data
-that shows it), guesses marked as guesses, and what is left open, in the
-language above. No one answers questions until then. To show it is written,
-run `wc -l {report}`."""
+Write {report} in the working directory early; update it as you learn more.
+
+Done when {report} answers this in Markdown, in the language above: the answer
+first, then the evidence for each claim (addresses, the code or data that shows
+it), guesses marked as guesses, and what is left open. Also done once {minutes}
+minutes have passed since you started (run `date` first, and as you go) and
+{report} says what is left open. No one answers questions until then. Finish
+with `cat {report}`."""
 
 
 def load_target(path: str) -> dict:
@@ -188,7 +191,7 @@ def goal_cmd(a: argparse.Namespace) -> None:
     resets the environment, so PATH (for the MCP servers) is passed on."""
     if not a.goal.strip():
         raise Fail("the goal is empty")
-    condition = goal_condition(a.goal, a.output)
+    condition = goal_condition(a.goal, a.output, a.minutes)
     if len(condition) > GOAL_MAX:
         raise Fail(f"the goal is too long: /goal takes {GOAL_MAX} characters in all")
     t = load_target(a.target)
@@ -238,6 +241,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     s = sub.add_parser("goal", help="run the agent with /goal, until it writes the report")
     s.add_argument("-o", dest="output", required=True, help="the report the agent writes, in the workdir")
     s.add_argument("--goal", required=True, help="what the agent should find out")
+    s.add_argument("--minutes", type=int, required=True, help="when the agent is to wrap up")
     s.add_argument("target", help="target.json prep wrote")
     s.set_defaults(func=goal_cmd)
     s = sub.add_parser("chat", help="start the interactive session")
