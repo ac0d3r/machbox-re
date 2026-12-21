@@ -25,7 +25,7 @@ machbox run re app-hunt ./Some.app --goal "Can an unprivileged process drive its
 
 The VM has no internet, only machbox's proxy `machbox.internal`, which adds the key and forwards to DeepSeek's Anthropic-compatible API. For another provider, change the proxy's `upstream` in the installed `plugin.yml` and put its key in `LLM_API_KEY`; for Anthropic's API: `upstream: https://api.anthropic.com`, `auth: { type: anthropic, env: LLM_API_KEY }`.
 
-The job directory keeps `session.jsonl` (re-chat's conversation) or `report.md` (app-hunt's answer); the VM is discarded. The agent's rules are `RE_PROMPT` in `plugin.yml`.
+The job directory keeps `session.jsonl` (the conversation) and, for app-hunt, `report.md` (its answer); the VM is discarded. The agent's rules are `RE_PROMPT` in `plugin.yml`.
 
 ## Baseline
 

@@ -67,8 +67,8 @@ workflows:
           XPC services, helpers and updaters; then the code that serves the goal.
         - Prefer the MCP tools for disassembly and decompilation; beyond recon.json,
           `strings`, `nm`, `otool`, `plutil`.
-        - Run the app (the original), or a part of it, when that settles what reading
-          the code cannot: the VM is offline and discarded. Say what you ran and why.
+        - Run the app (the original), or a part of it, whenever that helps: the VM is
+          discarded, so nothing in it needs protecting. Say what you ran and why.
           With r2frida (see the MCP servers), spawn it through r2, or attach to what
           it starts: helpers and XPC services run under launchd, not as its children.
           Where r2frida cannot inject, read the code, or run it without r2frida and
@@ -93,3 +93,9 @@ workflows:
         run: [tools/retool, goal, -o, "${{ output }}", "--goal=${{ inputs.goal }}", --, "${{ steps.prep.output }}"]
         output: report.md
         timeout: 30m
+      # Also when goal fails or times out, to see how far it got.
+      - id: session
+        run: [tools/retool, session, -o, "${{ output }}"]
+        output: session.jsonl
+        timeout: 1m
+        when: always
