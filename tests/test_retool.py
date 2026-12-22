@@ -274,6 +274,7 @@ exit 0
         self.assertTrue(prompts[0].startswith("/goal Does it phone home?\n"))
         self.assertIn("with `cat report.md`", prompts[0])
         self.assertIn("once 7\nminutes have passed", prompts[0])
+        self.assertIn("\n--output-format\nstream-json\n--verbose\n-p\n", (self.dir / "calls").read_text())
 
     def test_no_report(self):
         self.assertEqual(self.goal("99"), 1)
@@ -305,6 +306,44 @@ exit 0
         (self.dir / "target.json").write_text(json.dumps({"agent_exe": ""}))
         self.assertEqual(self.goal("1"), 1)
         self.assertFalse((self.dir / "calls").exists())
+
+
+    def test_progress(self):
+        """goal prints the agent's events as progress shows them."""
+        exe = self.dir / "claude"
+        event = json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": "\u770b recon.json"}]}})
+        exe.write_text(exe.read_text().replace("exit 0", f"cat <<'E'\n{event}\nE\nexit 0"))
+        with mock.patch("builtins.print") as p:
+            self.assertEqual(self.goal("1"), 0)
+        self.assertIn(mock.call("\u770b recon.json", flush=True), p.mock_calls)
+
+
+class TestProgress(unittest.TestCase):
+    def show(self, kind: str, *content: object) -> list:
+        return claude.progress(json.dumps({"type": kind, "message": {"content": list(content)}}) + "\n")
+
+    def test_shown(self):
+        self.assertEqual(self.show("assistant", {"type": "text", "text": "Look.\n"},
+                                   {"type": "tool_use", "name": "Bash", "input": {"command": "nm a |\n head"}},
+                                   {"type": "tool_use", "name": "Read", "input": {"file_path": "x"}}),
+                         ["Look.", "-> Bash: nm a | head", '-> Read: {"file_path": "x"}'])
+        self.assertEqual(self.show("user", {"type": "tool_result", "is_error": True, "content": "no\nfile"}),
+                         ["!! no file"])
+        self.assertEqual(self.show("user", {"type": "tool_result", "is_error": True,
+                                            "content": [{"type": "text", "text": "denied"}]}), ["!! denied"])
+        self.assertEqual(claude.progress('{"type":"result","subtype":"success","num_turns":3}'),
+                         ["[success, 3 turns]"])
+        self.assertEqual(claude.progress("Error: bad flag\n"), ["Error: bad flag"])
+
+    def test_cut(self):
+        [s] = self.show("assistant", {"type": "tool_use", "name": "Bash", "input": {"command": "x" * 999}})
+        self.assertEqual((len(s), s[-3:]), (claude.PROGRESS_MAX, "..."))
+
+    def test_hidden(self):
+        self.assertEqual(self.show("user", {"type": "tool_result", "content": "disassembly"}), [])
+        self.assertEqual(self.show("assistant", {"type": "thinking", "thinking": "hm"}, None), [])
+        for line in ('{"type":"system","subtype":"init"}', '{"type":"assistant","message":null}', "\n"):
+            self.assertEqual(claude.progress(line), [])
 
 
 class TestSession(TempDir):

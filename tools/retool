@@ -197,7 +197,12 @@ def goal_cmd(a: argparse.Namespace) -> None:
     t = load_target(a.target)
     user = console_user()
     os.chown(Path.cwd(), user.uid, user.gid)
-    code = subprocess.run(as_user(user, claude.command(t, os.environ.get("PATH", os.defpath), condition))).returncode
+    argv = as_user(user, claude.command(t, os.environ.get("PATH", os.defpath), condition))
+    with subprocess.Popen(argv, stdout=subprocess.PIPE, encoding="utf-8", errors="replace") as p:
+        for line in p.stdout or []:
+            for s in claude.progress(line):
+                print(s, flush=True)
+    code = p.returncode
     # read_own: no symlink for machbox to follow when it copies the report out.
     if read_own(Path(a.output), user.uid) is None:
         raise Fail(f"the agent wrote no {a.output}" + (f" (exit status {code})" if code else ""))

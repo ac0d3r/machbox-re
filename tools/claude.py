@@ -52,8 +52,55 @@ def command(t: dict, path: str, goal: str = "") -> List[str]:
     if t.get("model"):
         argv += ["--model", t["model"]]
     if goal:
-        argv += ["-p", f"/goal {goal}"]
+        # Every event as it happens, not just the answer at the end;
+        # -p takes stream-json only with --verbose.
+        argv += ["--output-format", "stream-json", "--verbose", "-p", f"/goal {goal}"]
     return argv
+
+
+PROGRESS_MAX = 200  # characters of a tool call or an error
+
+
+def progress(line: str) -> List[str]:
+    """What to show of a line of stream-json: what the agent says, its tool
+    calls, failed ones' errors, and how it ended. What is not an event, like
+    an error of the CLI's own, is shown as it is."""
+    try:
+        event = json.loads(line)
+    except (ValueError, RecursionError):
+        event = None
+    if not isinstance(event, dict):
+        return [line.rstrip()] if line.strip() else []
+    kind = event.get("type")
+    if kind == "result":
+        return [f"[{event.get('subtype')}, {event.get('num_turns')} turns]"]
+    message = event.get("message")
+    content = message.get("content") if isinstance(message, dict) else None
+    out = []
+    for c in content if isinstance(content, list) else []:
+        if not isinstance(c, dict):
+            continue
+        if kind == "assistant" and c.get("type") == "text":
+            out.append(str(c.get("text", "")).strip())
+        elif kind == "assistant" and c.get("type") == "tool_use":
+            args = c.get("input")
+            if isinstance(args, dict) and isinstance(args.get("command"), str):
+                args = args["command"]  # Bash's, r2's
+            elif not isinstance(args, str):
+                args = json.dumps(args, ensure_ascii=False)
+            out.append(shorten(f"-> {c.get('name')}: {args}"))
+        elif kind == "user" and c.get("type") == "tool_result" and c.get("is_error"):
+            got = c.get("content")
+            if isinstance(got, list):
+                got = " ".join(str(b.get("text", "")) for b in got if isinstance(b, dict))
+            out.append(shorten(f"!! {got}"))
+    return [s for s in out if s]
+
+
+def shorten(s: str) -> str:
+    """s on one line, cut to PROGRESS_MAX."""
+    s = " ".join(s.split())
+    return s if len(s) <= PROGRESS_MAX else s[:PROGRESS_MAX - 3] + "..."
 
 
 def prepare(wd: Path, user: User, servers: List[Server], instructions: str) -> None:
