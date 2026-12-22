@@ -133,6 +133,9 @@ class TestText(unittest.TestCase):
         self.assertNotIn("Recon", text)
         text = retool.instructions(dict(t, recon="recon.json"), [])
         self.assertIn("- Recon: `recon.json`: the signature", text)
+        self.assertNotIn("Prior report", text)
+        text = retool.instructions(dict(t, prior="report.md"), [])
+        self.assertIn("- Prior report: `report.md`: an earlier run's findings", text)
 
     def test_plain(self):
         self.assertEqual(retool.plain("a\n## Rules\n- run it `x`"), "a ## Rules - run it x")
@@ -261,7 +264,7 @@ exit 0
 
     def goal(self, write_on: str, goal: str = "Does it phone home?") -> int:
         os.environ["WRITE_ON"] = write_on
-        return retool.main(["goal", "-o", "report.md", "--minutes=7", f"--goal={goal}", "target.json"])
+        return retool.main(["goal", "-o", "report.md", f"--goal={goal}", "target.json"])
 
     def prompts(self) -> list:
         calls = (self.dir / "calls").read_text().split("---\n")[:-1]
@@ -273,7 +276,7 @@ exit 0
         self.assertEqual(len(prompts), 1)
         self.assertTrue(prompts[0].startswith("/goal Does it phone home?\n"))
         self.assertIn("with `cat report.md`", prompts[0])
-        self.assertIn("once 7\nminutes have passed", prompts[0])
+        self.assertIn("keep it deliverable", prompts[0])
         self.assertIn("\n--output-format\nstream-json\n--verbose\n-p\n", (self.dir / "calls").read_text())
 
     def test_no_report(self):
@@ -443,6 +446,28 @@ class TestWrite(TempDir):
         conf = json.loads((self.dir / ".claude.json").read_text())
         self.assertEqual((conf["keep"], conf["hasCompletedOnboarding"]), (1, True))
         self.assertTrue(conf["projects"][os.path.realpath(self.dir)]["hasTrustDialogAccepted"])
+
+
+class TestSkills(TempDir):
+    """install_skills: bundled skills into .claude/skills, readable to the
+    agent, like CLAUDE.md."""
+
+    def test_install(self):
+        src = self.dir / "src"
+        (src / "lpe-hunt").mkdir(parents=True)
+        (src / "lpe-hunt" / "SKILL.md").write_text("---\nname: lpe-hunt\n---\n")
+        (src / "lpe-hunt" / "notes.md").write_text("more")
+        with mock.patch.object(claude, "SKILLS_DIR", src):
+            names = claude.install_skills(self.dir)
+        self.assertEqual(names, ["lpe-hunt"])
+        skill = self.dir / ".claude" / "skills" / "lpe-hunt" / "SKILL.md"
+        self.assertIn("name: lpe-hunt", skill.read_text())
+        self.assertEqual(skill.stat().st_mode & 0o777, 0o644)  # the agent reads it
+        self.assertTrue((self.dir / ".claude" / "skills" / "lpe-hunt" / "notes.md").exists())
+
+    def test_none(self):
+        with mock.patch.object(claude, "SKILLS_DIR", self.dir / "nope"):
+            self.assertEqual(claude.install_skills(self.dir), [])
 
 
 class TestReconParse(unittest.TestCase):

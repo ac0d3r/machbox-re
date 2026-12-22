@@ -15,7 +15,10 @@ export LLM_API_KEY=sk-...                # your DeepSeek key; stays on the host
 machbox run re re-chat ./sample
 machbox run re re-chat ./Some.app --arch x86_64 --model deepseek-flash
 machbox run re app-hunt ./Some.app --goal "Can an unprivileged process drive its helper?"   # macOS apps
+machbox run re app-hunt ./Some.app --goal "Dig deeper along the last run's leads" --prior ./jobs/<id>/report.md
 ```
+
+`app-hunt` also takes `--goal` (required; its answer goes to `report.md`) and an optional `--prior`: an earlier run's `report.md`, which the agent is told to read first, confirm or correct, and build on — each run is a fresh VM, so pass it to carry findings across runs.
 
 | Input | |
 |-------|-|

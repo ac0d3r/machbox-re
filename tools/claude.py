@@ -11,6 +11,9 @@ from common import Server, User, mcp_json, read_own, write
 NAME = "Claude Code"
 EXE = "claude"
 
+# Skills shipped with the plugin, copied into the workdir the agent scans.
+SKILLS_DIR = Path(__file__).resolve().parent / "skills"
+
 
 def skip_first_run(wd: Path, user: User) -> None:
     """Mark onboarding done and the workdir trusted in ~/.claude.json. The
@@ -103,10 +106,26 @@ def shorten(s: str) -> str:
     return s if len(s) <= PROGRESS_MAX else s[:PROGRESS_MAX - 3] + "..."
 
 
-def prepare(wd: Path, user: User, servers: List[Server], instructions: str) -> None:
+def install_skills(wd: Path) -> List[str]:
+    """Copy tools/skills/ into .claude/skills in the workdir, where Claude
+    Code finds project skills. Written like CLAUDE.md (root-owned, mode 0644):
+    the console user who runs the agent reads them, no symlink is followed.
+    Returns the installed skills' names (a dir with a SKILL.md)."""
+    names = []
+    for src in sorted(SKILLS_DIR.rglob("*")) if SKILLS_DIR.is_dir() else []:
+        if src.is_file() and not src.is_symlink():
+            rel = src.relative_to(SKILLS_DIR)
+            write(wd / ".claude" / "skills" / rel, src.read_bytes())
+            if rel.name == "SKILL.md" and len(rel.parts) == 2:
+                names.append(rel.parts[0])
+    return names
+
+
+def prepare(wd: Path, user: User, servers: List[Server], instructions: str) -> List[str]:
     skip_first_run(wd, user)
     write(wd / "mcp.json", mcp_json(servers))
     write(wd / "CLAUDE.md", instructions)
+    return install_skills(wd)
 
 
 def conversations(wd: Path, user: User) -> List[bytes]:

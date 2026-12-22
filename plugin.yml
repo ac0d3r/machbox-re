@@ -59,6 +59,7 @@ workflows:
       arch:   { values: [auto, arm64, arm64e, x86_64], default: auto, description: "slice of a universal Mach-O; auto: arm64, else arm64e, else the first" }
       model:  { description: "model for the agent; empty: its default" }
       goal:   { required: true, description: "what the agent should find out on its own; its answer goes to report.md" }
+      prior:  { type: file, description: "an earlier run's report.md to build on; the agent reads it first" }
     env:
       RE_PROMPT: |
         ## Rules
@@ -85,14 +86,14 @@ workflows:
         timeout: 5m
       - id: prep
         run: [tools/retool, prep, -o, "${{ output }}", -a, "${{ inputs.arch }}", "--model=${{ inputs.model }}",
-              "--recon=${{ steps.recon.output }}", --r2frida, --, "${{ inputs.sample }}"]
+              "--recon=${{ steps.recon.output }}", "--prior=${{ inputs.prior }}", --r2frida, --, "${{ inputs.sample }}"]
         output: target.json
         timeout: 2m
-      # --minutes: when the agent wraps up; keep it below timeout.
+      # The agent keeps report.md deliverable throughout; timeout is the backstop.
       - id: goal
-        run: [tools/retool, goal, -o, "${{ output }}", --minutes=25, "--goal=${{ inputs.goal }}", --, "${{ steps.prep.output }}"]
+        run: [tools/retool, goal, -o, "${{ output }}", "--goal=${{ inputs.goal }}", --, "${{ steps.prep.output }}"]
         output: report.md
-        timeout: 30m
+        timeout: 50m
       - id: session
         run: [tools/retool, session, -o, "${{ output }}"]
         output: session.jsonl
