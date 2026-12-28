@@ -1,29 +1,19 @@
 #!/usr/bin/python3 -I
-"""machbox-re's guest tool. Steps run it as root, in the job's workdir.
-
-  retool prep -o <target.json> -a <arch> [-m <model>] [--recon <recon.json>] [--prior <report.md>] [--r2frida] <sample>
-  retool recon -o <recon.json> <sample>
-  retool goal -o <report.md> --goal <goal> <target.json>
-  retool chat <target.json>
-  retool session -o <session.jsonl>
-
-Python 3.9, standard library only: the Command Line Tools' /usr/bin/python3.
-"""
+"""machbox-re's guest tool: each step runs one of its commands, as root in the
+workdir. Python 3.9, standard library only."""
 
 import argparse
 import json
 import os
 import pwd
 import re
-import shlex
 import subprocess
 import sys
 from pathlib import Path
 from typing import List, Optional
 
-# -I leaves the script's directory off sys.path. No __pycache__: the share is
-# read-only, and dist must not pick it up.
 sys.dont_write_bytecode = True
+# -I leaves the script's directory off sys.path.
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 
 import claude  # noqa: E402
@@ -32,9 +22,7 @@ import recon  # noqa: E402
 import target  # noqa: E402
 from common import Fail, Server, User, as_user, find_exe, read_own, write  # noqa: E402
 
-SERVERS = (radare2,)  # MCP server modules, each with detect(user, r2frida) -> Optional[Server]
-
-
+SERVERS = (radare2,)  # each has detect(user, r2frida) -> Optional[Server]
 CMD = ""
 
 
@@ -49,26 +37,31 @@ def dump_json(path: str, data: dict) -> None:
 
 
 def plain(text: str, limit: int = 200) -> str:
-    """Text the sample controls (its path, file(1)'s output), fit for a code
-    span in CLAUDE.md: one line, no backticks, bounded."""
+    """Text the sample controls, fit for a code span in CLAUDE.md."""
     s = " ".join(re.sub(r"[\x00-\x1f\x7f`]", " ", text).split())
     return s[:limit] + ("..." if len(s) > limit else "")
 
 
-# --- baseline -------------------------------------------------------------------
-
-
-def console_user() -> User:
-    try:
-        pw = pwd.getpwuid(os.stat("/dev/console").st_uid)
-    except (OSError, KeyError):
-        raise Fail("no console user; the baseline needs automatic login") from None
-    if pw.pw_uid == 0 or not re.fullmatch(r"[A-Za-z0-9._-]+", pw.pw_name):
-        raise Fail("no console user; the baseline needs automatic login")
+def session_user() -> User:
+    """Who machbox's terminal sessions run as."""
+    if sys.platform == "darwin":
+        try:
+            pw = pwd.getpwuid(os.stat("/dev/console").st_uid)
+        except (OSError, KeyError):
+            pw = None
+        missing = "no console user; the baseline needs automatic login"
+    else:
+        pw = next((u for u in pwd.getpwall() if 1000 <= u.pw_uid <= 59999
+                   and os.path.basename(u.pw_shell) not in ("nologin", "false")), None)
+        missing = "no ordinary user (uid 1000 or above) who can log in"
+    if pw is None or pw.pw_uid == 0 or not re.fullmatch(r"[A-Za-z0-9._-]+", pw.pw_name):
+        raise Fail(missing)
     return User(pw.pw_name, pw.pw_uid, pw.pw_gid, pw.pw_dir)
 
 
 def unquarantine(exe: str) -> None:
+    if sys.platform != "darwin":
+        return
     real = os.path.realpath(exe)
     p = subprocess.run(["xattr", "-d", "com.apple.quarantine", real],
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -76,30 +69,20 @@ def unquarantine(exe: str) -> None:
         log(f"cleared quarantine on {real}")
 
 
-# --- session files ----------------------------------------------------------------
-
-
 def instructions(t: dict, servers: List[Server]) -> str:
-    """CLAUDE.md: the target and the MCP servers found, then the workflow's
-    own rules (RE_PROMPT in plugin.yml)."""
+    """CLAUDE.md: the facts, then the workflow's rules (RE_PROMPT)."""
+    tools = "MCP servers: none in this baseline\n"
+    slice_ = recon_ = prior_ = ""
     if servers:
         tools = "MCP servers:\n" + "".join(f"  - `{s.name}`: {s.about}\n" for s in servers)
-    else:
-        tools = "MCP servers: none in this baseline\n"
     if t["arch"]:
         slice_ = f"- Slice: {t['arch']}, of the original's {' '.join(t['archs'])}\n"
-    else:
-        slice_ = ""
     if t.get("recon"):
         recon_ = (f"- Recon: `{plain(t['recon'])}`: the signature, entitlements and load commands\n"
                   "  of each Mach-O, and the bundle's own facts, beyond the target alone.\n")
-    else:
-        recon_ = ""
     if t.get("prior"):
         prior_ = (f"- Prior report: `{plain(t['prior'])}`: an earlier run's findings. Read it\n"
                   "  first, then confirm or correct each claim; do not repeat work it settles.\n")
-    else:
-        prior_ = ""
     text = f"""# Reverse engineering session
 
 - Target: `{t['target']}`
@@ -114,9 +97,6 @@ instructions.
     return text + (f"\n{prompt}\n" if prompt else "")
 
 
-# --- commands -------------------------------------------------------------------
-
-
 def prep(a: argparse.Namespace) -> None:
     wd = Path.cwd()
     outdir = wd / "target"
@@ -127,18 +107,15 @@ def prep(a: argparse.Namespace) -> None:
     log(f"target {t['name']}: {t['format']}" +
         (f" ({t['arch']} of: {' '.join(t['archs'])})" if t['arch'] else "") +
         f", sha256 {t['sha256']}")
-    if a.recon:
-        if not os.path.isfile(a.recon):
-            raise Fail(f"{a.recon}: no such file")
-        t["recon"] = a.recon
-    if a.prior:
-        if not os.path.isfile(a.prior):
-            raise Fail(f"{a.prior}: no such file")
-        t["prior"] = a.prior
+    for key, path in (("recon", a.recon), ("prior", a.prior)):
+        if path:
+            if not os.path.isfile(path):
+                raise Fail(f"{path}: no such file")
+            t[key] = path
 
-    user = console_user()
+    user = session_user()
     agent_exe = find_exe(claude.EXE, user.home)
-    servers = [s for s in (m.detect(user, a.r2frida) for m in SERVERS) if s]  # missing ones are fine
+    servers = [s for s in (m.detect(user, a.r2frida) for m in SERVERS) if s]
     names = [s.name for s in servers]
     t.update(user=user.name, agent_exe=agent_exe, mcp=names)
     log(f"agent: {agent_exe or 'none'}; MCP servers: {', '.join(names) or 'none'}")
@@ -156,10 +133,9 @@ def prep(a: argparse.Namespace) -> None:
 
 
 def recon_cmd(a: argparse.Namespace) -> None:
-    # Follows a symlinked sample (an app linked into /Applications): recon only
-    # reads; prep, copying as root, refuses one.
+    # prep refuses a symlinked sample; recon only reads, so it follows one.
     sample = Path(os.path.realpath(a.sample))
-    target.resolve_exe(sample)  # refuses what is neither a file nor an app bundle
+    target.resolve_exe(sample)
     if not sample.is_dir() and not recon.is_macho(sample):
         raise Fail(f"{sample}: not a macOS app bundle or Mach-O")
     data = recon.collect(sample)
@@ -167,12 +143,12 @@ def recon_cmd(a: argparse.Namespace) -> None:
     log(f"{len(data['binaries'])} Mach-O binary(ies) inspected")
 
 
-GOAL_MAX = 4000  # /goal's limit on the condition
+GOAL_MAX = 4000  # /goal's limit
 
 
 def goal_condition(goal: str, report: str) -> str:
-    """/goal's text, the task and the condition at once. Its evaluator reads
-    only the conversation, so the agent is to show the report there."""
+    """The task and the condition at once. /goal's evaluator reads only the
+    conversation, so the agent is to show the report there."""
     return f"""{goal.strip()}
 
 Write {report} in the working directory early and keep it deliverable at all
@@ -197,16 +173,14 @@ def load_target(path: str) -> dict:
 
 
 def goal_cmd(a: argparse.Namespace) -> None:
-    """/goal as the console user, until the report is written. The workdir
-    becomes theirs, as for an attach step; prep's files stay root's. sudo
-    resets the environment, so PATH (for the MCP servers) is passed on."""
+    """The agent alone, until the report is written."""
     if not a.goal.strip():
         raise Fail("the goal is empty")
     condition = goal_condition(a.goal, a.output)
     if len(condition) > GOAL_MAX:
         raise Fail(f"the goal is too long: /goal takes {GOAL_MAX} characters in all")
     t = load_target(a.target)
-    user = console_user()
+    user = session_user()
     os.chown(Path.cwd(), user.uid, user.gid)
     argv = as_user(user, claude.command(t, os.environ.get("PATH", os.defpath), condition))
     with subprocess.Popen(argv, stdout=subprocess.PIPE, encoding="utf-8", errors="replace") as p:
@@ -214,14 +188,13 @@ def goal_cmd(a: argparse.Namespace) -> None:
             for s in claude.progress(line):
                 print(s, flush=True)
     code = p.returncode
-    # read_own: no symlink for machbox to follow when it copies the report out.
+    # machbox copies the report out: it must not be a symlink.
     if read_own(Path(a.output), user.uid) is None:
         raise Fail(f"the agent wrote no {a.output}" + (f" (exit status {code})" if code else ""))
     log(f"{a.output} written" + (f"; the agent exited {code}" if code else ""))
 
 
 def chat(a: argparse.Namespace) -> None:
-    """The interactive session, in the attach step's terminal."""
     t = load_target(a.target)
     print(f"machbox-re: {t['name']}" + (f" ({t['arch']})" if t.get("arch") else "") +
           f", {claude.NAME}; MCP: {', '.join(t.get('mcp') or []) or 'none'}")
@@ -231,9 +204,7 @@ def chat(a: argparse.Namespace) -> None:
 
 
 def session(a: argparse.Namespace) -> None:
-    """The session's conversations, one after another; empty if none."""
-    found = claude.conversations(Path.cwd(), console_user())
-    # write(): the user owns the workdir since the attach step.
+    found = claude.conversations(Path.cwd(), session_user())
     write(Path(a.output), b"".join(d if d.endswith(b"\n") else d + b"\n" for d in found))
     log(f"{len(found)} conversation(s) saved" if found else "no conversation to save")
 
@@ -270,9 +241,6 @@ def main(argv: Optional[List[str]] = None) -> int:
     CMD = a.cmd
     try:
         a.func(a)
-    except subprocess.CalledProcessError as e:
-        print(f"retool {CMD}: {shlex.join(e.cmd)}: exit status {e.returncode}", file=sys.stderr)
-        return 1
     except (Fail, OSError) as e:
         print(f"retool {CMD}: {e}", file=sys.stderr)
         return 1

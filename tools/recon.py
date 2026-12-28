@@ -1,8 +1,5 @@
-"""Static facts about a macOS app bundle or a bare Mach-O, from the Command
-Line Tools and plistlib; judging them is the agent's job. A missing tool, file
-or key gives an empty result, not an error. Parsers are apart from the tool
-runs, to be tested without the tools.
-"""
+"""Static facts about a macOS app bundle or a Mach-O. A missing tool, file or
+key gives an empty result, not an error."""
 
 import datetime
 import os
@@ -13,8 +10,7 @@ import urllib.parse
 from pathlib import Path
 from typing import Any, Iterable, List, Optional, Tuple
 
-# Fat (universal) and thin Mach-O magics. Fat 0xcafebabe is also Java's
-# .class magic, but inside an app bundle such files are Mach-O.
+# 0xcafebabe is also Java's .class magic.
 FAT_MAGICS = frozenset({b"\xca\xfe\xba\xbe", b"\xca\xfe\xba\xbf"})
 MACHO_MAGICS = FAT_MAGICS | {b"\xfe\xed\xfa\xce", b"\xce\xfa\xed\xfe",
                              b"\xfe\xed\xfa\xcf", b"\xcf\xfa\xed\xfe"}
@@ -23,15 +19,11 @@ SPARKLE_KEYS = ("SUFeedURL", "SUPublicEDKey", "SUPublicDSAKeyFile",
                 "SUEnableInstallerLauncherService", "SUEnableAutomaticChecks",
                 "SUScheduledCheckInterval")
 CODESIGN_FLAGS = re.compile(r"flags=0x[0-9a-fA-F]+\(([^)]*)\)")
-TOOL_TIMEOUT = 30  # seconds per tool run: one stuck on a crafted binary costs only its facts
-
-
-# --- helpers -----------------------------------------------------------------
+TOOL_TIMEOUT = 30  # seconds; a crafted binary can hang a tool
 
 
 def run(argv: List[str], timeout: float = TOOL_TIMEOUT) -> Tuple[int, bytes, str]:
-    """A read-only tool: (returncode, stdout, stderr). A missing tool is 127
-    and one timed out 124, like the shell and timeout(1)."""
+    """(returncode, stdout, stderr); 127 for a missing tool, 124 for a timeout."""
     try:
         p = subprocess.run(argv, capture_output=True, timeout=timeout)
     except OSError:
@@ -46,7 +38,6 @@ def _dedup(xs: Iterable[str]) -> List[str]:
 
 
 def _dicts(v: Any) -> List[dict]:
-    """The dicts in a plist array; nothing if v is not one."""
     return [x for x in v if isinstance(x, dict)] if isinstance(v, list) else []
 
 
@@ -55,13 +46,12 @@ def _strs(v: Any) -> List[str]:
 
 
 def _inside(path: Path, root: Path) -> bool:
-    """Whether path, symlinks followed, stays within root."""
     root = os.path.realpath(root)
     return os.path.commonpath([os.path.realpath(path), root]) == root
 
 
 def _rel(path: Path, bundle: Path) -> str:
-    """path as reported: relative to the bundle's parent if it is inside."""
+    """path relative to the bundle's parent, if it is inside."""
     try:
         return str(Path(os.path.realpath(path)).relative_to(os.path.realpath(bundle.parent)))
     except ValueError:
@@ -69,7 +59,7 @@ def _rel(path: Path, bundle: Path) -> str:
 
 
 def _jsonable(v: Any) -> Any:
-    """Plist values as JSON can hold them: data as hex, dates as ISO 8601."""
+    """Plist values as JSON: data as hex, dates as ISO 8601."""
     if isinstance(v, dict):
         return {str(k): _jsonable(x) for k, x in v.items()}
     if isinstance(v, (list, tuple)):
@@ -84,7 +74,7 @@ def _jsonable(v: Any) -> Any:
 
 
 def _plist_from(data: bytes) -> Optional[dict]:
-    """A plist dict embedded in tool output, from its XML or binary marker."""
+    """The plist dict in a tool's output."""
     i = data.find(b"<?xml")
     if i < 0:
         i = data.find(b"bplist00")
@@ -92,13 +82,13 @@ def _plist_from(data: bytes) -> Optional[dict]:
         return None
     try:
         d = plistlib.loads(data[i:])
-    except Exception:  # plistlib raises several kinds on bad input
+    except Exception:  # plistlib raises several kinds
         return None
     return d if isinstance(d, dict) else None
 
 
 def read_plist(path: Path, root: Path) -> Optional[dict]:
-    """A plist dict file; None if missing, unreadable, or leading out of root."""
+    """None if missing, unreadable, or leading out of root."""
     if not _inside(path, root):
         return None
     try:
@@ -117,11 +107,8 @@ def is_macho(path: Path) -> bool:
         return False
 
 
-# --- code signature ----------------------------------------------------------
-
-
 def parse_codesign(err: str) -> dict:
-    """codesign -dvvv's report (it writes to stderr)."""
+    """codesign -dvvv's stderr."""
     info: dict = {"signed": True, "adhoc": False, "hardened": False,
                   "identifier": None, "team_id": None, "authorities": []}
     for line in err.splitlines():
@@ -140,8 +127,6 @@ def parse_codesign(err: str) -> dict:
 
 
 def signing(path: Path) -> dict:
-    """One Mach-O's signature: hardened runtime, team id, the authority
-    chain and the entitlements."""
     rc, _, err = run(["codesign", "-dvvv", str(path)])
     if rc != 0:
         return {"signed": False}
@@ -151,12 +136,9 @@ def signing(path: Path) -> dict:
     return info
 
 
-# --- load commands -----------------------------------------------------------
-
-
 def parse_load_commands(text: str) -> dict:
-    """otool -l's rpaths, weak dylibs, and the dylibs loaded by an @-path
-    (the ones a planted library could satisfy)."""
+    """otool -l's rpaths, weak dylibs, and dylibs loaded by an @-path, which a
+    planted library could satisfy."""
     found: dict = {"rpaths": [], "weak_dylibs": [], "rpath_dylibs": []}
     cmd = ""
     for line in text.splitlines():
@@ -179,18 +161,13 @@ def load_commands(path: Path) -> dict:
 
 
 def embedded_info_plist(path: Path) -> Optional[dict]:
-    """The __TEXT,__info_plist a helper carries (SMAuthorizedClients lives
-    there), via otool -P."""
+    """A helper's __TEXT,__info_plist."""
     _, out, _ = run(["otool", "-P", str(path)])
     return _plist_from(out)
 
 
-# --- bundle ------------------------------------------------------------------
-
-
 def macho_files(root: Path) -> List[Path]:
-    """Every Mach-O under root. os.walk does not enter symlinked directories
-    and symlinked files are skipped, so none leads out."""
+    """Every Mach-O under root, no symlink followed."""
     return sorted(p for dp, _, fns in os.walk(root) for p in map(Path(dp).joinpath, fns)
                   if not p.is_symlink() and is_macho(p))
 
@@ -224,8 +201,7 @@ def _sparkle(bundle: Path, info: dict) -> dict:
 
 
 def _squirrel(bundle: Path) -> dict:
-    """Squirrel.Mac, Electron's updater: its ShipIt installer is often signed
-    apart from the app."""
+    """Squirrel.Mac, Electron's updater."""
     fw = next(bundle.glob("**/Squirrel.framework"), None)
     shipit = next(bundle.glob("**/ShipIt"), None)
     out: dict = {"present": bool(fw or shipit)}
@@ -237,13 +213,11 @@ def _squirrel(bundle: Path) -> dict:
 
 
 def updater(bundle: Path, info: dict) -> dict:
-    """The update mechanisms found. Their installers run with privilege."""
     return {"sparkle": _sparkle(bundle, info), "squirrel": _squirrel(bundle)}
 
 
 def helpers(bundle: Path) -> List[dict]:
-    """SMJobBless helpers in Contents/Library/LaunchServices and the
-    SMAuthorizedClients each declares."""
+    """SMJobBless helpers, and the clients each authorizes."""
     d = bundle / "Contents" / "Library" / "LaunchServices"
     if not d.is_dir():
         return []
@@ -266,8 +240,7 @@ def xpc_services(bundle: Path) -> List[dict]:
 
 
 def collect(sample: Path) -> dict:
-    """The reconnaissance of a sample: an app bundle (every Mach-O in it and
-    the bundle's own facts) or a bare Mach-O. JSON-ready."""
+    """The facts of an app bundle or a bare Mach-O, JSON-ready."""
     sample = Path(sample)
     bundle = sample.is_dir()
     machos = macho_files(sample) if bundle else [sample]

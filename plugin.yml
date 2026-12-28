@@ -3,12 +3,10 @@
 manifest_version: 1
 name: re
 version: 0.0.0 # releases set it from the tag vX.Y.Z
-requires:
-  macos: ">=13.0"
-  features: [clt]
 
 workflows:
   re-chat:
+    requires: { os: linux }
     inputs:
       sample: { type: file, required: true, description: "a binary (Mach-O, ELF, PE...), or a .app bundle (its main executable)" }
       arch:   { values: [auto, arm64, arm64e, x86_64], default: auto, description: "slice of a universal Mach-O; auto: arm64, else arm64e, else the first" }
@@ -23,8 +21,9 @@ workflows:
         - Start from the facts: format, architecture, entry points, imports, sections,
           strings; then the functions that matter.
         - Prefer the MCP tools for disassembly and decompilation. Read-only shell tools
-          are fine for metadata: `file`, `strings`, `nm`, `objdump`; for Mach-O also
-          `otool`, `codesign -dvvv --entitlements -`, `plutil`.
+          are fine for metadata: `file`, `strings`, `readelf`, `rabin2`. This is Linux:
+          for Mach-O use `rabin2 -H` (load commands) and `rabin2 -OC` (entitlements),
+          for property lists Python's plistlib.
         - Back every claim with addresses and the code or data that shows it; mark
           guesses as guesses.
         - When you rename a function or variable, or retype one, say why in a comment.
@@ -54,6 +53,7 @@ workflows:
   # macOS apps only: recon, then the agent alone to the goal, until report.md.
   # Inputs are re-chat's, repeated: machbox resolves no aliases there.
   app-hunt:
+    requires: { os: macos, version: ">=13.0", features: [clt] }
     inputs:
       sample: { type: file, required: true, description: "a macOS .app bundle (its main executable), or a Mach-O" }
       arch:   { values: [auto, arm64, arm64e, x86_64], default: auto, description: "slice of a universal Mach-O; auto: arm64, else arm64e, else the first" }

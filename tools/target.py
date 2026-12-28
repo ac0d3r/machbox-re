@@ -1,23 +1,34 @@
-"""Picks the target and prepares it in the workdir: the sample itself or an
-app bundle's main executable, thinned to one slice if universal. The sample
-is untrusted: nothing it controls may lead out of it, and nothing in it runs."""
+"""Picks the file to analyze and copies it, or one slice of it, to the workdir.
+The sample is untrusted: nothing in it may lead out of it, and nothing runs."""
 
 import hashlib
 import plistlib
 import re
 import shutil
-import subprocess
+import struct
 from pathlib import Path
-from typing import List
+from typing import List, NamedTuple
 
 from common import Fail
-from recon import FAT_MAGICS
+from recon import FAT_MAGICS, MACHO_MAGICS, run
+
+# As lipo names them.
+CPUS = {7: "i386", 0x01000007: "x86_64", 12: "arm", 0x0100000C: "arm64", 0x0200000C: "arm64_32",
+        18: "ppc", 0x01000012: "ppc64"}
+SUBCPUS = {(0x01000007, 8): "x86_64h", (0x0100000C, 2): "arm64e",
+           (0x0100000C, 3): "arm64.x1", (0x0100000C, 12): "arm64e.x1", (12, 9): "armv7", (12, 11): "armv7s",
+           (12, 12): "armv7k"}
+MAX_SLICES = 30  # in a Java .class this field is 45 or more
+
+
+class Slice(NamedTuple):
+    arch: str
+    offset: int
+    size: int
 
 
 def resolve_exe(sample: Path) -> Path:
-    """The file to analyze: sample, or an app bundle's main executable. No
-    symlink may lead out of the sample: prep, as root, copies what it finds
-    where the session can read it."""
+    """sample, or an app bundle's main executable."""
     if sample.is_symlink():
         raise Fail(f"{sample}: a symlink")
     if sample.is_file():
@@ -34,7 +45,7 @@ def resolve_exe(sample: Path) -> Path:
     try:
         with info.open("rb") as f:
             plist = plistlib.load(f)
-    except Exception as e:  # plistlib raises several kinds on bad input
+    except Exception as e:  # plistlib raises several kinds
         raise Fail(f"{info}: unreadable ({e})") from None
 
     name = plist.get("CFBundleExecutable") if isinstance(plist, dict) else None
@@ -48,25 +59,49 @@ def resolve_exe(sample: Path) -> Path:
     return exe
 
 
-def _stdout(argv: List[str]) -> str:
-    """A tool's output, empty if it fails."""
-    p = subprocess.run(argv, text=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-    return p.stdout if p.returncode == 0 else ""
+def _arch(cpu: int, sub: int) -> str:
+    sub &= 0xFFFFFF  # the top byte is flags
+    name = SUBCPUS.get((cpu, sub)) or CPUS.get(cpu, f"cpu{cpu:#x}")
+    return f"arm64.{sub}" if name == "arm64" and sub > 1 else name  # a newer kind
 
 
-def archs_of(exe: Path) -> List[str]:
-    """A Mach-O's architectures; none for anything else, which lipo refuses."""
-    return _stdout(["lipo", "-archs", str(exe)]).split()
+def slices_of(exe: Path) -> List[Slice]:
+    """A Mach-O's slices, one if it is not universal; none for anything else."""
+    size = exe.stat().st_size
+    with exe.open("rb") as f:
+        head = f.read(8 + MAX_SLICES * 32)
+    magic = head[:4]
+    if magic not in MACHO_MAGICS or len(head) < 12:
+        return []
+    if magic not in FAT_MAGICS:
+        order = ">" if magic[0] == 0xFE else "<"
+        return [Slice(_arch(*struct.unpack_from(order + "II", head, 4)), 0, size)]
+    n = struct.unpack_from(">I", head, 4)[0]
+    entry = struct.Struct(">IIQQII" if magic[3] == 0xBF else ">IIIII")
+    if n > MAX_SLICES or len(head) < 8 + n * entry.size:
+        return []
+    out = []
+    for i in range(n):
+        cpu, sub, offset, length = entry.unpack_from(head, 8 + i * entry.size)[:4]
+        if offset + length > size:
+            raise Fail(f"{exe}: truncated: its {_arch(cpu, sub)} slice ends beyond the file")
+        out.append(Slice(_arch(cpu, sub), offset, length))
+    return out
 
 
-def is_fat(path: Path) -> bool:
-    """Whether a Mach-O is universal, even with one slice."""
-    with path.open("rb") as f:
-        return f.read(4) in FAT_MAGICS
+def copy_slice(exe: Path, s: Slice, to: Path) -> None:
+    with exe.open("rb") as src, to.open("wb") as dst:
+        src.seek(s.offset)
+        left = s.size
+        while left and (chunk := src.read(min(left, 1 << 20))):
+            dst.write(chunk)
+            left -= len(chunk)
 
 
 def file_type(path: Path) -> str:
-    return _stdout(["file", "-b", str(path)]).strip() or "unknown"
+    code, out, _ = run(["file", "-b", str(path)])
+    text = out.decode("utf-8", "replace").strip()
+    return text if code == 0 and text else "unknown"
 
 
 def pick_arch(archs: List[str], want: str) -> str:
@@ -78,7 +113,6 @@ def pick_arch(archs: List[str], want: str) -> str:
 
 
 def safe_name(name: str) -> str:
-    """A file name safe in paths and messages."""
     return re.sub(r"[^A-Za-z0-9._-]", "_", name).lstrip(".") or "target"
 
 
@@ -91,12 +125,11 @@ def sha256(path: Path) -> str:
 
 
 def build(sample: Path, want_arch: str, outdir: Path) -> dict:
-    """Put the target in outdir, one slice of a Mach-O or anything else as
-    it is, and return its facts. The copy is 0644: analyzed, never run.
-    Absolute, no path is read as an option by lipo or file."""
+    """Put the target in outdir and return its facts."""
     sample = sample.absolute()
     exe = resolve_exe(sample)
-    archs = archs_of(exe)
+    slices = slices_of(exe)
+    archs = [s.arch for s in slices]
     arch = ""
     if archs:
         try:
@@ -108,8 +141,8 @@ def build(sample: Path, want_arch: str, outdir: Path) -> dict:
 
     name = safe_name(exe.name)
     target = outdir / name
-    if archs and is_fat(exe):
-        subprocess.run(["lipo", "-thin", arch, "-output", str(target), str(exe)], check=True)
+    if slices:
+        copy_slice(exe, slices[archs.index(arch)], target)
     else:
         shutil.copyfile(exe, target)
     target.chmod(0o644)

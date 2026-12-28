@@ -1,7 +1,7 @@
 """Tests for tools/retool, on the host: python3 -m unittest discover tests.
 
-They need no root or radare2, and run anywhere; test_archs needs macOS's
-lipo, and /bin/ls, a universal binary there, as a sample. What the baseline has (agent, MCP
+They need no root or radare2, and run anywhere; test_slices_as_lipo needs
+macOS's lipo, and /bin/ls, a universal binary there. What the baseline has (agent, MCP
 servers) is tested by running the plugin in machbox, not here.
 """
 
@@ -10,8 +10,10 @@ import importlib.util
 import json
 import os
 import plistlib
+import pwd
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -103,23 +105,74 @@ class TestTarget(TempDir):
         with self.assertRaisesRegex(retool.Fail, "Info.plist leads out"):
             target.resolve_exe(self.dir / "Evil.app")
 
-    @unittest.skipUnless(shutil.which("lipo"), "needs macOS's lipo")
-    def test_archs(self):
-        self.assertGreater(len(target.archs_of(Path(SAMPLE))), 1)
-        text = self.dir / "text"
-        text.write_text("not mach-o")
-        self.assertEqual(target.archs_of(text), [])
+    def fat(self, *archs: tuple, magic: int = 0xCAFEBABE) -> Path:
+        """A universal binary of (cpu, subcpu, contents)."""
+        f = self.dir / "fat"
+        entry = ">IIQQII" if magic == 0xCAFEBABF else ">IIIII"
+        offset, heads, bodies = 4096, b"", b""
+        for cpu, sub, body in archs:
+            heads += struct.pack(entry, cpu, sub, offset + len(bodies), len(body), 12, *([0] if entry[3] == "Q" else []))
+            bodies += body
+        f.write_bytes((struct.pack(">II", magic, len(archs)) + heads).ljust(offset, b"\0") + bodies)
+        return f
+
+    X86, ARM64, ARM64E = (0x01000007, 3), (0x0100000C, 0), (0x0100000C, 0x80000002)
+
+    def test_slices(self):
+        for magic in (0xCAFEBABE, 0xCAFEBABF):
+            f = self.fat((*self.X86, b"x86"), (*self.ARM64, b"arm"), (*self.ARM64E, b"arm64e"), magic=magic)
+            self.assertEqual([s.arch for s in target.slices_of(f)], ["x86_64", "arm64", "arm64e"])
+            out = self.dir / "out"
+            out.mkdir(exist_ok=True)
+            t = target.build(f, "auto", out)
+            self.assertEqual((t["arch"], (out / "fat").read_bytes()), ("arm64", b"arm"))
+
+    def test_slices_thin(self):
+        f = self.dir / "thin"
+        for order in "<>":
+            f.write_bytes(struct.pack(order + "III", 0xFEEDFACF, *self.ARM64) + b"rest")
+            self.assertEqual(target.slices_of(f), [target.Slice("arm64", 0, 16)])
+
+    def test_slices_none(self):
+        """Not Mach-O, or a Java class, which has the universal magic."""
+        f = self.dir / "f"
+        for data in (b"", b"text", b"\x7fELF" + bytes(60), b"\xca\xfe\xba\xbe\0\0\0\x3d" + bytes(900)):
+            f.write_bytes(data)
+            self.assertEqual(target.slices_of(f), [])
+
+    def test_slices_truncated(self):
+        f = self.fat((*self.X86, b"x86"))
+        os.truncate(f, 4097)
+        with self.assertRaisesRegex(retool.Fail, "beyond the file"):
+            target.slices_of(f)
 
     @unittest.skipUnless(shutil.which("lipo"), "needs macOS's lipo")
-    def test_is_fat(self):
-        arch = target.archs_of(Path(SAMPLE))[0]
-        thin, one = self.dir / "thin", self.dir / "one"
-        subprocess.run(["lipo", "-thin", arch, "-output", str(thin), SAMPLE], check=True)
-        subprocess.run(["lipo", "-create", "-output", str(one), str(thin)], check=True)
-        self.assertTrue(target.is_fat(Path(SAMPLE)))
-        self.assertFalse(target.is_fat(thin))
-        self.assertEqual(target.archs_of(one), [arch])
-        self.assertTrue(target.is_fat(one))  # one slice, still universal
+    def test_slices_as_lipo(self):
+        slices = target.slices_of(Path(SAMPLE))
+        archs = subprocess.run(["lipo", "-archs", SAMPLE], capture_output=True, text=True, check=True).stdout.split()
+        self.assertEqual([s.arch for s in slices], archs)
+        ours, lipos = self.dir / "ours", self.dir / "lipos"
+        for s in slices:
+            target.copy_slice(Path(SAMPLE), s, ours)
+            subprocess.run(["lipo", "-thin", s.arch, "-output", str(lipos), SAMPLE], check=True)
+            self.assertEqual(ours.read_bytes(), lipos.read_bytes())
+
+
+class TestSessionUser(unittest.TestCase):
+    def user(self, *entries: tuple) -> common.User:
+        users = [pwd.struct_passwd((n, "x", uid, uid, "", f"/home/{n}", shell)) for n, uid, shell in entries]
+        with mock.patch.object(sys, "platform", "linux"), mock.patch.object(pwd, "getpwall", return_value=users):
+            return retool.session_user()
+
+    def test_linux(self):
+        """The one machbox's guest agent picks."""
+        u = self.user(("root", 0, "/bin/bash"), ("svc", 1000, "/usr/sbin/nologin"),
+                      ("ubuntu", 1001, "/bin/bash"), ("later", 1002, "/bin/bash"))
+        self.assertEqual(u, common.User("ubuntu", 1001, 1001, "/home/ubuntu"))
+
+    def test_linux_none(self):
+        with self.assertRaisesRegex(retool.Fail, "no ordinary user"):
+            self.user(("root", 0, "/bin/bash"), ("nobody", 65534, "/bin/sh"))
 
 
 class TestText(unittest.TestCase):
@@ -257,7 +310,7 @@ exit 0
         os.chdir(self.dir)
         self.addCleanup(os.chdir, cwd)
         user = common.User("u", os.getuid(), os.getgid(), str(self.dir))
-        for patch in (mock.patch.object(retool, "console_user", return_value=user),
+        for patch in (mock.patch.object(retool, "session_user", return_value=user),
                       mock.patch.dict(os.environ, HOME=str(self.dir), CALLS=str(self.dir / "calls"))):
             patch.start()
             self.addCleanup(patch.stop)
@@ -398,7 +451,7 @@ class TestSession(TempDir):
         cwd = os.getcwd()
         os.chdir(self.wd)
         self.addCleanup(os.chdir, cwd)
-        with mock.patch.object(retool, "console_user", return_value=self.user):
+        with mock.patch.object(retool, "session_user", return_value=self.user):
             self.assertEqual(retool.main(["session", "-o", "session.jsonl"]), 1)
         self.assertEqual(victim.read_text(), "keep")
 

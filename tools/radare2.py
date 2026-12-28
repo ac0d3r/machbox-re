@@ -1,5 +1,4 @@
-"""radare2's MCP server, r2mcp, run as `r2pm -r r2mcp`; with r2frida, it
-opens frida:// URIs too."""
+"""radare2's MCP server, r2mcp, with r2frida if wanted."""
 
 import os
 import subprocess
@@ -11,7 +10,7 @@ NAME = "r2"
 
 
 def output(user: User, argv: List[str]) -> str:
-    """argv's stdout, as the console user; empty if it fails."""
+    """argv's stdout, run as the user; empty if it fails."""
     try:
         return subprocess.run(as_user(user, argv), text=True, stdout=subprocess.PIPE,
                               stderr=subprocess.DEVNULL, timeout=20).stdout
@@ -20,14 +19,12 @@ def output(user: User, argv: List[str]) -> str:
 
 
 def find_r2mcp(user: User, r2pm: str) -> str:
-    """r2mcp in r2pm's bindir, as the console user's r2pm sees it."""
     bindir = output(user, [r2pm, "-H", "R2PM_BINDIR"]).strip() if r2pm else ""
     exe = os.path.join(bindir, "r2mcp")
     return exe if bindir and os.access(exe, os.X_OK) else ""
 
 
 def has_r2frida(user: User) -> bool:
-    """r2frida's io plugin among those the console user's r2 lists."""
     r2 = find_exe("r2", user.home)
     return bool(r2) and any(line.split()[1:2] == ["frida"]
                             for line in output(user, [r2, "-L"]).splitlines())

@@ -1,5 +1,4 @@
-"""Claude Code, the agent: its files in the workdir, how it is started, and
-what it kept of the session."""
+"""Claude Code: its files in the workdir, how it is started, its conversations."""
 
 import json
 import os
@@ -11,13 +10,11 @@ from common import Server, User, mcp_json, read_own, write
 NAME = "Claude Code"
 EXE = "claude"
 
-# Skills shipped with the plugin, copied into the workdir the agent scans.
 SKILLS_DIR = Path(__file__).resolve().parent / "skills"
 
 
 def skip_first_run(wd: Path, user: User) -> None:
-    """Mark onboarding done and the workdir trusted in ~/.claude.json. The
-    trust key is documented; the onboarding one is not and may change."""
+    """Skip onboarding and the trust prompt. The onboarding key is undocumented."""
     path = Path(user.home) / ".claude.json"
     conf: object = {}
     if os.path.lexists(path):
@@ -27,7 +24,7 @@ def skip_first_run(wd: Path, user: User) -> None:
         except (ValueError, RecursionError):
             conf = None
     if not isinstance(conf, dict):
-        return  # not one root may replace: the screens will just show
+        return  # not safe for root to replace
     conf["hasCompletedOnboarding"] = True
     projects = conf.setdefault("projects", {})
     if isinstance(projects, dict):
@@ -39,15 +36,14 @@ def skip_first_run(wd: Path, user: User) -> None:
     os.lchown(path, user.uid, user.gid)
 
 
-# Through machbox's proxy, which swaps the placeholder bearer token for the
-# key: ANTHROPIC_API_KEY would win over the token, and ask to be approved.
+# machbox's proxy swaps the token for the key. command() unsets
+# ANTHROPIC_API_KEY, which would win over it.
 ENV = {"ANTHROPIC_BASE_URL": "http://machbox.internal", "ANTHROPIC_AUTH_TOKEN": "machbox",
        "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1", "DISABLE_AUTOUPDATER": "1"}
 
 
 def command(t: dict, path: str, goal: str = "") -> List[str]:
-    """env(1), then the agent: interactive, or /goal with goal. No permission
-    prompts, as the VM is discarded; --settings skips bypass mode's warning."""
+    """The agent's argv: interactive, or running /goal."""
     argv = ["/usr/bin/env", "-u", "ANTHROPIC_API_KEY", f"PATH={path}"]
     argv += [f"{k}={v}" for k, v in ENV.items()]
     argv += [t["agent_exe"], "--mcp-config", "mcp.json", "--strict-mcp-config",
@@ -55,19 +51,16 @@ def command(t: dict, path: str, goal: str = "") -> List[str]:
     if t.get("model"):
         argv += ["--model", t["model"]]
     if goal:
-        # Every event as it happens, not just the answer at the end;
         # -p takes stream-json only with --verbose.
         argv += ["--output-format", "stream-json", "--verbose", "-p", f"/goal {goal}"]
     return argv
 
 
-PROGRESS_MAX = 200  # characters of a tool call or an error
+PROGRESS_MAX = 200  # characters
 
 
 def progress(line: str) -> List[str]:
-    """What to show of a line of stream-json: what the agent says, its tool
-    calls, failed ones' errors, and how it ended. What is not an event, like
-    an error of the CLI's own, is shown as it is."""
+    """What to show of a line of stream-json; what is not an event is shown as it is."""
     try:
         event = json.loads(line)
     except (ValueError, RecursionError):
@@ -101,16 +94,12 @@ def progress(line: str) -> List[str]:
 
 
 def shorten(s: str) -> str:
-    """s on one line, cut to PROGRESS_MAX."""
     s = " ".join(s.split())
     return s if len(s) <= PROGRESS_MAX else s[:PROGRESS_MAX - 3] + "..."
 
 
 def install_skills(wd: Path) -> List[str]:
-    """Copy tools/skills/ into .claude/skills in the workdir, where Claude
-    Code finds project skills. Written like CLAUDE.md (root-owned, mode 0644):
-    the console user who runs the agent reads them, no symlink is followed.
-    Returns the installed skills' names (a dir with a SKILL.md)."""
+    """Copy the bundled skills into the workdir; returns their names."""
     names = []
     for src in sorted(SKILLS_DIR.rglob("*")) if SKILLS_DIR.is_dir() else []:
         if src.is_file() and not src.is_symlink():
@@ -129,10 +118,8 @@ def prepare(wd: Path, user: User, servers: List[Server], instructions: str) -> L
 
 
 def conversations(wd: Path, user: User) -> List[bytes]:
-    """Conversations in ~/.claude/projects/*/<id>.jsonl for wd, oldest first
-    (one per /clear), matched by the cwd they record: the directory name is
-    undocumented. Root reads the user's files: no symlinked directories, and
-    read_own."""
+    """wd's conversations, oldest first, matched by the cwd they record: the
+    directory names are undocumented."""
     want = os.path.realpath(wd)
     projects = Path(user.home) / ".claude" / "projects"
     found = []
@@ -147,7 +134,6 @@ def conversations(wd: Path, user: User) -> List[bytes]:
 
 
 def cwd_of(data: bytes) -> str:
-    """The real path of the first cwd a conversation records, or ""."""
     for line in data.splitlines():
         try:
             cwd = json.loads(line).get("cwd")
