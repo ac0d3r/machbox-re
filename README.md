@@ -42,7 +42,7 @@ In an [Ubuntu baseline](https://github.com/ac0d3r/machbox/blob/main/docs/environ
 ```bash
 curl -fsSL https://claude.ai/install.sh | bash
 
-V=6.2.6; cd /tmp
+V=$(curl -fsSLo /dev/null -w '%{url_effective}' https://github.com/radareorg/radare2/releases/latest); V=${V##*/}; cd /tmp
 for p in radare2 radare2-dev; do curl -fLO https://github.com/radareorg/radare2/releases/download/$V/${p}_${V}_arm64.deb; done
 sudo apt update && sudo apt install -y ./radare2*_${V}_arm64.deb build-essential pkg-config git
 r2pm -Uci r2mcp
