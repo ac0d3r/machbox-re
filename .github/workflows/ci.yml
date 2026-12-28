@@ -24,7 +24,11 @@ jobs:
       - uses: astral-sh/setup-uv@v6
       - name: Lint
         run: make lint
-      # On Python 3.9, the oldest a guest has. What needs lipo is skipped.
-      - name: Test
+      # On the oldest Python a guest has (macOS) and the newest (Ubuntu 26.04).
+      # What needs lipo is skipped.
+      - name: Test on Python 3.9
         if: ${{ !cancelled() }}
         run: make test PYTHON="uv run --no-project --python 3.9 python"
+      - name: Test on Python 3.14
+        if: ${{ !cancelled() }}
+        run: make test PYTHON="uv run --no-project --python 3.14 python"
