@@ -16,23 +16,15 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # Lint, and plugin.yml against machbox's schema.
-  lint:
-    name: lint
+  check:
+    name: lint and test
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
       - name: Lint
         run: make lint
-
-  # On Python 3.9, the guest's (the Command Line Tools'). test_archs needs
-  # lipo, and TestReChat plutil, so they are skipped here.
-  test:
-    name: test
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v6
+      # On Python 3.9, the oldest a guest has. What needs lipo is skipped.
       - name: Test
+        if: ${{ !cancelled() }}
         run: make test PYTHON="uv run --no-project --python 3.9 python"

@@ -1,49 +1,80 @@
 # machbox-re
 
-A [machbox](https://github.com/ac0d3r/machbox) plugin for reverse engineering binaries (Mach-O, ELF, PE...) with an AI agent (Claude Code, radare2 MCP).
+A [machbox](https://github.com/ac0d3r/machbox) plugin for reverse engineering binaries (Mach-O, ELF, PE...) with an AI agent: Claude Code with radare2's MCP server.
 
-## Install
-
-```bash
-machbox plugin install https://github.com/ac0d3r/machbox-re
-```
+| Workflow | Guest | |
+|----------|-------|-|
+| `re-chat` | Linux | chat with the agent about a binary; static analysis only |
+| `app-hunt` | macOS | the agent works alone on a macOS app until `report.md` is written, and may run the app |
 
 ## Use
 
 ```bash
+machbox plugin install https://github.com/ac0d3r/machbox-re
 export LLM_API_KEY=sk-...                # your DeepSeek key; stays on the host
+
 machbox run re re-chat ./sample
 machbox run re re-chat ./Some.app --arch x86_64 --model deepseek-flash
+machbox run --show-output re app-hunt ./Some.app --goal "Can an unprivileged process drive its helper?"
+machbox run re app-hunt ./Some.app --goal "Dig deeper" --prior ./jobs/<id>/report.md
 ```
 
 | Input | |
 |-------|-|
-| `sample` | a binary (Mach-O, ELF, PE...), or a `.app` bundle (its main executable) |
+| `sample` | a binary, or a `.app` bundle (its main executable) |
 | `arch` | slice of a universal Mach-O; `auto`: arm64, else arm64e, else the first |
 | `model` | the agent's model; empty: its default |
+| `goal` | `app-hunt`: what to find out |
+| `prior` | `app-hunt`, optional: an earlier run's `report.md` to build on |
 
-The VM has no internet: it reaches only machbox's proxy at `machbox.internal`, which adds the key. The proxy goes to DeepSeek's Anthropic-compatible API (`https://api.deepseek.com/anthropic`); for another provider, change the proxy's `upstream` in the installed `plugin.yml` and put that provider's key in `LLM_API_KEY`. For Anthropic's own API, which takes API keys in `x-api-key`, set `upstream: https://api.anthropic.com` and `auth: { type: anthropic, env: LLM_API_KEY }`.
+The job directory keeps `session.jsonl` (the conversation) and `app-hunt`'s `report.md`; the VM is discarded.
 
-When you exit, the conversation, `session.jsonl`, is kept in the job directory; the rest of the VM is discarded. The agent's rules are `RE_PROMPT` in `plugin.yml`.
+The VM reaches only DeepSeek's Anthropic-compatible API, through machbox's proxy. For another provider, change `upstream` in the installed `plugin.yml`; for Anthropic: `upstream: https://api.anthropic.com`, `auth: { type: anthropic, env: LLM_API_KEY }`.
 
 ## Baseline
 
-The plugin installs nothing; it uses what it finds in the baseline. Install, as the user that logs in automatically, during `machbox vm setup`:
+Install the tools during `machbox vm setup`. radare2 is optional, but the agent has no disassembler without it.
 
-| | Install |
-|-|---------|
-| Claude Code | [claude.ai/install.sh](https://docs.anthropic.com/claude-code), or Homebrew |
-| radare2 (optional, MCP `r2`) | `brew install radare2`, then `r2pm -Uci r2mcp` |
+### Linux (`re-chat`)
 
-The baseline also needs the Command Line Tools (`clt`).
+In an [Ubuntu baseline](https://github.com/ac0d3r/machbox/blob/main/docs/environment-setup.md#linux). Ubuntu's own radare2 is too old for r2mcp:
+
+```bash
+curl -fsSL https://claude.ai/install.sh | bash
+
+V=6.2.6; cd /tmp
+for p in radare2 radare2-dev; do curl -fLO https://github.com/radareorg/radare2/releases/download/$V/${p}_${V}_arm64.deb; done
+sudo apt update && sudo apt install -y ./radare2*_${V}_arm64.deb build-essential pkg-config git
+r2pm -Uci r2mcp
+ls "$(r2pm -H R2PM_BINDIR)/r2mcp"    # r2pm does not report a failed build
+```
+
+### macOS (`app-hunt`)
+
+With the Command Line Tools (`clt`), as the auto-login user:
+
+```bash
+curl -fsSL https://claude.ai/install.sh | bash
+brew install radare2 && r2pm -Uci r2mcp
+r2pm -ci r2frida                     # optional: to instrument the running app
+```
+
+For r2frida to attach without a prompt, as an admin:
+
+```bash
+sudo DevToolsSecurity -enable
+sudo dseditgroup -o edit -a "$(whoami)" -t user _developer
+sudo security authorizationdb write system.privilege.taskport allow
+```
+
+It injects only into arm64 programs, not arm64e or x86_64; with SIP on, not into those with the hardened runtime either.
 
 ## Develop
 
-`tools/retool` is Python 3.9, standard library only (the Command Line Tools' `/usr/bin/python3`); `tools/re-chat` is sh. `retool prep` writes the session's files, `target.json` among them; `tools/re-chat`, the session, starts the agent from it. Claude Code, the agent, is set up by `tools/claude.py`; each MCP server has its own file, like `tools/radare2.py`, listed in `SERVERS` in `tools/retool`.
+`tools/retool` runs every step: Python 3.9, standard library only. The agent's rules are `RE_PROMPT` in `plugin.yml`; an MCP server is a module like `radare2.py`, listed in `SERVERS`.
 
 ```bash
-make test     # tests
-make lint     # ruff, and plugin.yml against machbox's schema (needs uv)
-make dist     # release tarball
+make check                                   # tests, ruff, plugin.yml's schema (needs uv)
+make dist                                    # release tarball
 machbox run ../machbox-re re-chat ./sample   # from a checkout
 ```
