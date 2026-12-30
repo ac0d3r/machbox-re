@@ -10,13 +10,13 @@ A [machbox](https://github.com/ac0d3r/machbox) plugin for reverse engineering bi
 ## Use
 
 ```bash
-machbox plugin install https://github.com/ac0d3r/machbox-re
+curl -fL https://github.com/ac0d3r/machbox-re/releases/latest/download/machbox-re.tar.gz | tar xz
 export LLM_API_KEY=sk-...                # your DeepSeek key; stays on the host
 
-machbox run re re-chat ./sample
-machbox run re re-chat ./Some.app --arch x86_64 --model deepseek-flash
-machbox run --show-output re app-hunt ./Some.app --goal "Can an unprivileged process drive its helper?"
-machbox run re app-hunt ./Some.app --goal "Dig deeper" --prior ./jobs/<id>/report.md
+machbox run ./machbox-re re-chat ./sample
+machbox run ./machbox-re re-chat ./Some.app --arch x86_64 --model deepseek-flash
+machbox run --show-output ./machbox-re app-hunt ./Some.app --goal "Can an unprivileged process drive its helper?"
+machbox run ./machbox-re app-hunt ./Some.app --goal "Dig deeper" --prior ./jobs/<id>/report.md
 ```
 
 | Input | |
@@ -29,7 +29,7 @@ machbox run re app-hunt ./Some.app --goal "Dig deeper" --prior ./jobs/<id>/repor
 
 The job directory keeps `session.jsonl` (the conversation) and `app-hunt`'s `report.md`; the VM is discarded.
 
-The VM reaches only DeepSeek's Anthropic-compatible API, through machbox's proxy. For another provider, change `upstream` in the installed `plugin.yml`; for Anthropic: `upstream: https://api.anthropic.com`, `auth: { type: anthropic, env: LLM_API_KEY }`.
+The VM reaches only DeepSeek's Anthropic-compatible API, through machbox's proxy. For another provider, change `upstream` in `plugin.yml`; for Anthropic: `upstream: https://api.anthropic.com`, `auth: { type: anthropic, env: LLM_API_KEY }`.
 
 ## Baseline
 
