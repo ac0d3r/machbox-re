@@ -196,7 +196,7 @@ class TestText(unittest.TestCase):
 
 
 class TestRadare2(TempDir):
-    """radare2.detect with fake r2pm, r2mcp and r2 first in PATH."""
+    """radare2.detect with fake r2pm and r2mcp first in PATH."""
 
     def setUp(self):
         super().setUp()
@@ -204,7 +204,6 @@ class TestRadare2(TempDir):
         bin_.mkdir()
         self.exe(bin_ / "r2pm", f'[ "$1 $2" = "-H R2PM_BINDIR" ] && echo {bin_}')
         self.exe(bin_ / "r2mcp", "exit 0")
-        self.r2 = bin_ / "r2"
         patch = mock.patch.dict(os.environ, PATH=f"{bin_}:{os.environ['PATH']}")
         patch.start()
         self.addCleanup(patch.stop)
@@ -215,23 +214,12 @@ class TestRadare2(TempDir):
         path.chmod(0o755)
 
     def test_plain(self):
-        self.exe(self.r2, 'echo "rwd  default  open local files"')
-        s = radare2.detect(self.user, True)
+        s = radare2.detect(self.user)
         self.assertEqual(s.args, ["-r", "r2mcp"])
-        self.assertNotIn("frida", s.about)
-
-    def test_r2frida(self):
-        """r2frida: frida:// needs r2mcp's sandbox off, and its commands run_command."""
-        self.exe(self.r2, 'echo "rwd  default  open local files"; echo "rw_  frida    io plugin for Frida 17.31.1. frida://"')
-        s = radare2.detect(self.user, True)
-        self.assertEqual(s.args, ["-r", "r2mcp", "-r", "-p", "-g", "all"])
-        self.assertIn("frida:///", s.about)
-        self.assertIn("frida://attach/local//<pid>", s.about)  # helpers and XPC services
-        self.assertEqual(radare2.detect(self.user, False).args, ["-r", "r2mcp"])  # re-chat: static
 
     def test_no_r2mcp(self):
         (self.dir / "bin" / "r2mcp").unlink()
-        self.assertIsNone(radare2.detect(self.user, True))
+        self.assertIsNone(radare2.detect(self.user))
 
 
 class TestChat(TempDir):

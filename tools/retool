@@ -22,7 +22,7 @@ import recon  # noqa: E402
 import target  # noqa: E402
 from common import Fail, Server, User, as_user, find_exe, read_own, write  # noqa: E402
 
-SERVERS = (radare2,)  # each has detect(user, r2frida) -> Optional[Server]
+SERVERS = (radare2,)  # each has detect(user) -> Optional[Server]
 CMD = ""
 
 
@@ -115,7 +115,7 @@ def prep(a: argparse.Namespace) -> None:
 
     user = session_user()
     agent_exe = find_exe(claude.EXE, user.home)
-    servers = [s for s in (m.detect(user, a.r2frida) for m in SERVERS) if s]
+    servers = [s for s in (m.detect(user) for m in SERVERS) if s]
     names = [s.name for s in servers]
     t.update(user=user.name, agent_exe=agent_exe, mcp=names)
     log(f"agent: {agent_exe or 'none'}; MCP servers: {', '.join(names) or 'none'}")
@@ -219,12 +219,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     s.add_argument("-m", "--model", dest="model", default="", help="model for the agent; empty: its default")
     s.add_argument("--recon", default="", help="recon.json the recon step wrote, pointed to in CLAUDE.md")
     s.add_argument("--prior", default="", help="an earlier run's report, pointed to in CLAUDE.md")
-    s.add_argument("--r2frida", action="store_true", help="give r2mcp r2frida, if the baseline has it")
     s.add_argument("sample", help="a binary (Mach-O, ELF, PE...) or a .app bundle")
     s.set_defaults(func=prep)
     s = sub.add_parser("recon", help="collect static facts about the sample into recon.json")
     s.add_argument("-o", dest="output", required=True, help="recon.json to write")
-    s.add_argument("sample", help="a binary (Mach-O, ELF, PE...) or a .app bundle")
+    s.add_argument("sample", help="a .app bundle or a Mach-O")
     s.set_defaults(func=recon_cmd)
     s = sub.add_parser("goal", help="run the agent with /goal, until it writes the report")
     s.add_argument("-o", dest="output", required=True, help="the report the agent writes, in the workdir")

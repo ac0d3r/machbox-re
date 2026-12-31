@@ -1,4 +1,4 @@
-"""radare2's MCP server, r2mcp, with r2frida if wanted."""
+"""radare2's MCP server, r2mcp."""
 
 import os
 import subprocess
@@ -24,25 +24,8 @@ def find_r2mcp(user: User, r2pm: str) -> str:
     return exe if bindir and os.access(exe, os.X_OK) else ""
 
 
-def has_r2frida(user: User) -> bool:
-    r2 = find_exe("r2", user.home)
-    return bool(r2) and any(line.split()[1:2] == ["frida"]
-                            for line in output(user, [r2, "-L"]).splitlines())
-
-
-def detect(user: User, r2frida: bool) -> Optional[Server]:
+def detect(user: User) -> Optional[Server]:
     r2pm = find_exe("r2pm", user.home)
     if not find_r2mcp(user, r2pm):
         return None
-    if not (r2frida and has_r2frida(user)):
-        return Server(NAME, r2pm, ["-r", "r2mcp"], "radare2 (r2mcp): open_file the target first")
-    # frida:// needs r2mcp's sandbox off (-g all), r2frida's commands
-    # run_command (-r -p). The limits were tested with SIP off.
-    return Server(NAME, r2pm, ["-r", "r2mcp", "-r", "-p", "-g", "all"],
-                  "radare2 (r2mcp): open_file the target first. With r2frida: open_file "
-                  "frida:///<absolute path> spawns a program, paused at entry until `:dc`; "
-                  "frida://attach/local//<pid> attaches to a running one; then run_command "
-                  "its `:` commands (`:i`, `:il`, `:dc`, `:?`). It injects only into arm64 "
-                  "programs (hardened runtime only with SIP off), not arm64e or x86_64 under "
-                  "Rosetta. A universal binary that fails with a protection failure ran its "
-                  "arm64e slice: start it with `arch -arm64 <path>` and attach")
+    return Server(NAME, r2pm, ["-r", "r2mcp"], "radare2 (r2mcp): open_file the target first")
