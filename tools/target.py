@@ -1,16 +1,23 @@
-"""Picks the file to analyze and copies it, or one slice of it, to the workdir.
+#!/usr/bin/python3 -I
+"""The target step: picks the file to analyze and copies it, or one slice of it, to the workdir.
 The sample is untrusted: nothing in it may lead out of it, and nothing runs."""
 
+import argparse
 import hashlib
-import plistlib
+import os
 import re
 import shutil
 import struct
+import sys
 from pathlib import Path
-from typing import List, NamedTuple
+from typing import List, NamedTuple, Optional
 
-from common import Fail
-from recon import FAT_MAGICS, MACHO_MAGICS, run
+sys.dont_write_bytecode = True
+# -I leaves the script's directory off sys.path.
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+
+from common import Fail, dump_json, log, run_main  # noqa: E402
+from recon import FAT_MAGICS, MACHO_MAGICS, resolve_exe, run  # noqa: E402
 
 # As lipo names them.
 CPUS = {7: "i386", 0x01000007: "x86_64", 12: "arm", 0x0100000C: "arm64", 0x0200000C: "arm64_32",
@@ -25,38 +32,6 @@ class Slice(NamedTuple):
     arch: str
     offset: int
     size: int
-
-
-def resolve_exe(sample: Path) -> Path:
-    """sample, or an app bundle's main executable."""
-    if sample.is_symlink():
-        raise Fail(f"{sample}: a symlink")
-    if sample.is_file():
-        return sample
-    if not sample.is_dir():
-        raise Fail(f"{sample}: not a regular file")
-
-    root = sample.resolve()
-    info = (sample / "Contents" / "Info.plist").resolve()
-    if root not in info.parents:
-        raise Fail(f"{sample}: its Info.plist leads out of the bundle")
-    if not info.is_file():
-        raise Fail(f"{sample}: a directory, but not an app bundle")
-    try:
-        with info.open("rb") as f:
-            plist = plistlib.load(f)
-    except Exception as e:  # plistlib raises several kinds
-        raise Fail(f"{info}: unreadable ({e})") from None
-
-    name = plist.get("CFBundleExecutable") if isinstance(plist, dict) else None
-    if not isinstance(name, str) or not name or "/" in name:
-        raise Fail(f"{info}: no usable CFBundleExecutable")
-    exe = (sample / "Contents" / "MacOS" / name).resolve()
-    if root not in exe.parents:
-        raise Fail(f"{sample}: its executable {name} leads out of the bundle")
-    if not exe.is_file():
-        raise Fail(f"{exe}: not a regular file")
-    return exe
 
 
 def _arch(cpu: int, sub: int) -> str:
@@ -148,3 +123,26 @@ def build(sample: Path, want_arch: str, outdir: Path) -> dict:
     target.chmod(0o644)
     return {"name": name, "target": str(target), "sample": str(sample),
             "format": file_type(target), "arch": arch, "archs": archs, "sha256": sha256(target)}
+
+
+def target(a: argparse.Namespace) -> None:
+    outdir = Path.cwd() / "target"
+    outdir.mkdir(exist_ok=True)
+    t = build(Path(a.sample), a.arch, outdir)
+    dump_json(a.output, t)
+    log(f"{t['name']}: {t['format']}" +
+        (f" ({t['arch']} of: {' '.join(t['archs'])})" if t["arch"] else "") +
+        f", sha256 {t['sha256']}")
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    p = argparse.ArgumentParser(prog="target.py", description="Copy the file to analyze to the workdir.")
+    p.add_argument("-o", dest="output", required=True, help="target.json to write")
+    p.add_argument("-a", dest="arch", default="auto", help="slice of a universal Mach-O, or auto")
+    p.add_argument("sample", help="a binary (Mach-O, ELF, PE...) or a .app bundle")
+    p.set_defaults(func=target)
+    return run_main(p, argv)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

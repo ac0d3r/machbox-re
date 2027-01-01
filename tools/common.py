@@ -1,9 +1,11 @@
-"""What the tools/ modules share."""
+"""What the tools/ scripts share."""
 
+import argparse
 import json
 import os
 import shutil
 import stat
+import sys
 from pathlib import Path
 from typing import List, NamedTuple, Optional, Tuple, Union
 
@@ -30,16 +32,39 @@ class Server(NamedTuple):
     about: str  # for the agent's instructions
 
 
-def find_exe(name: str, home: str) -> str:
-    """name in root's PATH, or where installers put it for the user; else empty."""
-    found = shutil.which(name)
-    if found:
-        return found
+def run_main(p: argparse.ArgumentParser, argv: Optional[List[str]]) -> int:
+    """Run the func that p's arguments select; the exit status."""
+    a = p.parse_args(argv)
+    try:
+        a.func(a)
+    except (Fail, OSError) as e:
+        print(f"{p.prog}: {e}", file=sys.stderr)
+        return 1
+    return 0
+
+
+def log(msg: str) -> None:
+    print(msg, flush=True)
+
+
+def dump_json(path: str, data: dict) -> None:
+    with open(path, "w") as f:
+        json.dump(data, f, indent=2)
+        f.write("\n")
+
+
+def installed(name: str, home: str) -> str:
+    """name where installers put it for the user; else empty."""
     for d in (f"{home}/.local/bin", "/opt/homebrew/bin", "/usr/local/bin", f"{home}/.claude/local"):
         p = os.path.join(d, name)
         if os.access(p, os.X_OK):
             return p
     return ""
+
+
+def find_exe(name: str, home: str) -> str:
+    """name in PATH, or where installers put it for the user; else empty."""
+    return shutil.which(name) or installed(name, home)
 
 
 def as_user(user: User, argv: List[str]) -> List[str]:
