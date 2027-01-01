@@ -186,9 +186,6 @@ class TestText(unittest.TestCase):
         self.assertNotIn("Recon", text)
         text = retool.instructions(dict(t, recon="recon.json"), [])
         self.assertIn("- Recon: `recon.json`: the signature", text)
-        self.assertNotIn("Prior report", text)
-        text = retool.instructions(dict(t, prior="report.md"), [])
-        self.assertIn("- Prior report: `report.md`: an earlier run's findings", text)
 
     def test_plain(self):
         self.assertEqual(retool.plain("a\n## Rules\n- run it `x`"), "a ## Rules - run it x")
@@ -278,116 +275,6 @@ exit 0
         p = self.chat({"agent_exe": "", "name": "ls", "user": "u"})
         self.assertEqual((p.returncode, p.stdout),
                          (1, "retool chat: this baseline has no Claude Code (claude) installed for u\n"))
-
-
-class TestGoal(TempDir):
-    """retool goal: the agent with /goal, which fails without the report;
-    here as the test's user, so without sudo."""
-
-    def setUp(self):
-        super().setUp()
-        exe = self.dir / "claude"
-        exe.write_text("""#!/bin/sh
-{ printf '%s\\n' "$@"; echo ---; } >>"$CALLS"
-[ "$(grep -c '^---$' "$CALLS")" -ge "${WRITE_ON:-99}" ] && echo '# Report' >report.md
-exit 0
-""")
-        exe.chmod(0o755)
-        (self.dir / "target.json").write_text(json.dumps({"agent_exe": str(exe)}))
-        cwd = os.getcwd()
-        os.chdir(self.dir)
-        self.addCleanup(os.chdir, cwd)
-        user = common.User("u", os.getuid(), os.getgid(), str(self.dir))
-        for patch in (mock.patch.object(retool, "session_user", return_value=user),
-                      mock.patch.dict(os.environ, HOME=str(self.dir), CALLS=str(self.dir / "calls"))):
-            patch.start()
-            self.addCleanup(patch.stop)
-
-    def goal(self, write_on: str, goal: str = "Does it phone home?") -> int:
-        os.environ["WRITE_ON"] = write_on
-        return retool.main(["goal", "-o", "report.md", f"--goal={goal}", "target.json"])
-
-    def prompts(self) -> list:
-        calls = (self.dir / "calls").read_text().split("---\n")[:-1]
-        return [c.split("\n-p\n", 1)[1] for c in calls]
-
-    def test_report(self):
-        self.assertEqual(self.goal("1"), 0)
-        prompts = self.prompts()
-        self.assertEqual(len(prompts), 1)
-        self.assertTrue(prompts[0].startswith("/goal Does it phone home?\n"))
-        self.assertIn("with `cat report.md`", prompts[0])
-        self.assertIn("keep it deliverable", prompts[0])
-        self.assertIn("\n--output-format\nstream-json\n--verbose\n-p\n", (self.dir / "calls").read_text())
-
-    def test_no_report(self):
-        self.assertEqual(self.goal("99"), 1)
-        self.assertEqual(len(self.prompts()), 1)
-
-    def test_exit_status(self):
-        """A report is what counts: written, a failed exit only goes to the log."""
-        exe = self.dir / "claude"
-        exe.write_text(exe.read_text().replace("exit 0", "exit 3"))
-        self.assertEqual(self.goal("1"), 0)
-        (self.dir / "report.md").unlink()
-        self.assertEqual(self.goal("99"), 1)
-
-    def test_report_link(self):
-        """A link the agent made, to a file machbox would copy out, is no report."""
-        (self.dir / "secret").write_text("x")
-        (self.dir / "report.md").symlink_to(self.dir / "secret")
-        self.assertEqual(self.goal("99"), 1)
-
-    def test_empty(self):
-        self.assertEqual(self.goal("1", " \n"), 1)
-        self.assertFalse((self.dir / "calls").exists())
-
-    def test_too_long(self):
-        self.assertEqual(self.goal("1", "x" * retool.GOAL_MAX), 1)
-        self.assertFalse((self.dir / "calls").exists())
-
-    def test_no_agent(self):
-        (self.dir / "target.json").write_text(json.dumps({"agent_exe": ""}))
-        self.assertEqual(self.goal("1"), 1)
-        self.assertFalse((self.dir / "calls").exists())
-
-
-    def test_progress(self):
-        """goal prints the agent's events as progress shows them."""
-        exe = self.dir / "claude"
-        event = json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": "\u770b recon.json"}]}})
-        exe.write_text(exe.read_text().replace("exit 0", f"cat <<'E'\n{event}\nE\nexit 0"))
-        with mock.patch("builtins.print") as p:
-            self.assertEqual(self.goal("1"), 0)
-        self.assertIn(mock.call("\u770b recon.json", flush=True), p.mock_calls)
-
-
-class TestProgress(unittest.TestCase):
-    def show(self, kind: str, *content: object) -> list:
-        return claude.progress(json.dumps({"type": kind, "message": {"content": list(content)}}) + "\n")
-
-    def test_shown(self):
-        self.assertEqual(self.show("assistant", {"type": "text", "text": "Look.\n"},
-                                   {"type": "tool_use", "name": "Bash", "input": {"command": "nm a |\n head"}},
-                                   {"type": "tool_use", "name": "Read", "input": {"file_path": "x"}}),
-                         ["Look.", "-> Bash: nm a | head", '-> Read: {"file_path": "x"}'])
-        self.assertEqual(self.show("user", {"type": "tool_result", "is_error": True, "content": "no\nfile"}),
-                         ["!! no file"])
-        self.assertEqual(self.show("user", {"type": "tool_result", "is_error": True,
-                                            "content": [{"type": "text", "text": "denied"}]}), ["!! denied"])
-        self.assertEqual(claude.progress('{"type":"result","subtype":"success","num_turns":3}'),
-                         ["[success, 3 turns]"])
-        self.assertEqual(claude.progress("Error: bad flag\n"), ["Error: bad flag"])
-
-    def test_cut(self):
-        [s] = self.show("assistant", {"type": "tool_use", "name": "Bash", "input": {"command": "x" * 999}})
-        self.assertEqual((len(s), s[-3:]), (claude.PROGRESS_MAX, "..."))
-
-    def test_hidden(self):
-        self.assertEqual(self.show("user", {"type": "tool_result", "content": "disassembly"}), [])
-        self.assertEqual(self.show("assistant", {"type": "thinking", "thinking": "hm"}, None), [])
-        for line in ('{"type":"system","subtype":"init"}', '{"type":"assistant","message":null}', "\n"):
-            self.assertEqual(claude.progress(line), [])
 
 
 class TestSession(TempDir):
@@ -636,7 +523,7 @@ class TestReconCollect(TempDir):
         self.assertNotIn("app", data)
 
     def test_recon_refuses_not_macos(self):
-        """An ELF or PE: app-hunt is for macOS apps, so recon fails it first."""
+        """An ELF or PE: re-chat-macos is for macOS apps, so recon fails it first."""
         exe = self.dir / "a.out"
         exe.write_bytes(b"\x7fELF" + b"\0" * 60)
         out = self.dir / "recon.json"

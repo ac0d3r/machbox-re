@@ -6,7 +6,6 @@ A [machbox](https://github.com/ac0d3r/machbox) plugin (v0.4.0 or later) for reve
 |----------|-------|-|
 | `re-chat` | Linux | chat about a binary for any system (Mach-O, ELF, PE...), mostly by static analysis |
 | `re-chat-macos` | macOS | chat about a macOS app, which the agent can run and watch with lldb or Frida |
-| `app-hunt` | macOS | the agent works alone on a macOS app towards a goal, and writes `report.md` |
 
 ## Use
 
@@ -16,12 +15,11 @@ export LLM_API_KEY=sk-...                # your DeepSeek key; stays on the host
 
 machbox run ./machbox-re re-chat ./sample
 machbox run ./machbox-re re-chat-macos ./Some.app --arch x86_64 --model deepseek-flash
-machbox run --show-output ./machbox-re app-hunt ./Some.app --goal "Can an unprivileged process drive its helper?"
 ```
 
-`machbox run ./machbox-re <workflow> --help` lists the inputs. To build on an earlier `app-hunt`, pass its report with `--prior`.
+`machbox run ./machbox-re <workflow> --help` lists the inputs.
 
-The VM is discarded; the job directory's `outputs/` keeps `session.jsonl` (the conversation) and `report.md`.
+The VM is discarded; the job directory's `outputs/` keeps `session.jsonl` (the conversation).
 
 The VM reaches only DeepSeek's Anthropic-compatible API, through machbox's proxy. For another provider, change `upstream` in `plugin.yml`; for Anthropic: `upstream: https://api.anthropic.com`, `auth: { type: anthropic, env: LLM_API_KEY }`.
 
