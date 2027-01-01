@@ -60,7 +60,7 @@ With SIP on, neither can attach to most programs with the hardened runtime.
 
 ## Develop
 
-`tools/retool` runs every step: Python 3.9, standard library only. The agent's rules are `RE_PROMPT` in `plugin.yml`; an MCP server is a module like `radare2.py`, listed in `SERVERS`.
+Each step runs a script in `tools/`: `recon.py`, `target.py`, or `claude.py` for the agent (Python 3.9, standard library only). The agent's rules are `RE_PROMPT` in `plugin.yml`; an MCP server is a module like `radare2.py`, listed in `claude.py`'s `SERVERS`.
 
 ```bash
 make check    # tests, ruff, plugin.yml's schema (needs uv)

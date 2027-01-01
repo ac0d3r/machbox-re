@@ -1,6 +1,6 @@
 .PHONY: all test lint check dist clean
 
-# tools/retool is Python 3.9 (the Command Line Tools'), standard library
+# tools/ is Python 3.9 (the Command Line Tools'), standard library
 # only: nothing to build.
 PYTHON ?= /usr/bin/python3
 
@@ -13,7 +13,7 @@ test:
 # against machbox's schema.
 SCHEMA ?= https://raw.githubusercontent.com/ac0d3r/machbox/main/docs/plugin.schema.json
 lint:
-	uvx ruff check --target-version py39 --select E,F,W --ignore E501 tools/retool tools/*.py tests
+	uvx ruff check --target-version py39 --select E,F,W --ignore E501 tools/*.py tests
 	uvx check-jsonschema --schemafile $(SCHEMA) plugin.yml
 
 check: lint test

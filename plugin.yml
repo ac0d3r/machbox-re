@@ -12,7 +12,7 @@ workflows:
       arch:   { values: [auto, arm64, arm64e, x86_64], default: auto, description: "slice of a universal Mach-O; auto: arm64, else arm64e, else the first" }
       model:  { description: "model for the agent; empty: its default" }
     env:
-      # Appended to the CLAUDE.md prep writes, after the target and the MCP
+      # Appended to the CLAUDE.md claude.py writes, after the target and the MCP
       # servers it found.
       RE_PROMPT: |
         ## This VM
@@ -42,16 +42,19 @@ workflows:
           upstream: https://api.deepseek.com/anthropic
           auth: { header: Authorization, prefix: "Bearer ", env: LLM_API_KEY }
     steps:
-      - id: prep
-        run: [tools/retool, prep, -o, "${{ output }}", -a, "${{ inputs.arch }}", "--model=${{ inputs.model }}", --, "${{ inputs.sample }}"]
+      - id: target
+        run: [tools/target.py, -o, "${{ output }}", -a, "${{ inputs.arch }}", --, "${{ inputs.sample }}"]
         output: target.json
         timeout: 2m
+      - id: claude
+        run: [tools/claude.py, prep, "${{ steps.target.output }}"]
+        timeout: 2m
       - id: re-chat
-        attach: [tools/retool, chat, "${{ steps.prep.output }}"]
+        attach: [tools/claude.py, chat, "--model=${{ inputs.model }}", "${{ steps.target.output }}"]
         when: always
       # The conversation, out of the agent's files, to the job directory.
       - id: session
-        run: [tools/retool, session, -o, "${{ output }}"]
+        run: [tools/claude.py, session, -o, "${{ output }}"]
         output: session.jsonl
         timeout: 1m
         when: always
@@ -97,19 +100,21 @@ workflows:
           auth: { header: Authorization, prefix: "Bearer ", env: LLM_API_KEY }
     steps:
       - id: recon
-        run: [tools/retool, recon, -o, "${{ output }}", --, "${{ inputs.sample }}"]
+        run: [tools/recon.py, -o, "${{ output }}", --, "${{ inputs.sample }}"]
         output: recon.json
         timeout: 5m
-      - id: prep
-        run: [tools/retool, prep, -o, "${{ output }}", -a, "${{ inputs.arch }}", "--model=${{ inputs.model }}",
-              "--recon=${{ steps.recon.output }}", --, "${{ inputs.sample }}"]
+      - id: target
+        run: [tools/target.py, -o, "${{ output }}", -a, "${{ inputs.arch }}", --, "${{ inputs.sample }}"]
         output: target.json
         timeout: 2m
+      - id: claude
+        run: [tools/claude.py, prep, "--recon=${{ steps.recon.output }}", "${{ steps.target.output }}"]
+        timeout: 2m
       - id: chat
-        attach: [tools/retool, chat, "${{ steps.prep.output }}"]
+        attach: [tools/claude.py, chat, "--model=${{ inputs.model }}", "${{ steps.target.output }}"]
         when: always
       - id: session
-        run: [tools/retool, session, -o, "${{ output }}"]
+        run: [tools/claude.py, session, -o, "${{ output }}"]
         output: session.jsonl
         timeout: 1m
         when: always

@@ -1,14 +1,23 @@
-"""Static facts about a macOS app bundle or a Mach-O. A missing tool, file or
+#!/usr/bin/python3 -I
+"""The recon step: static facts about a macOS app bundle or a Mach-O. A missing tool, file or
 key gives an empty result, not an error."""
 
+import argparse
 import datetime
 import os
 import plistlib
 import re
 import subprocess
+import sys
 import urllib.parse
 from pathlib import Path
 from typing import Any, Iterable, List, Optional, Tuple
+
+sys.dont_write_bytecode = True
+# -I leaves the script's directory off sys.path.
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+
+from common import Fail, dump_json, log, run_main  # noqa: E402
 
 # 0xcafebabe is also Java's .class magic.
 FAT_MAGICS = frozenset({b"\xca\xfe\xba\xbe", b"\xca\xfe\xba\xbf"})
@@ -31,6 +40,38 @@ def run(argv: List[str], timeout: float = TOOL_TIMEOUT) -> Tuple[int, bytes, str
     except subprocess.TimeoutExpired:
         return 124, b"", ""
     return p.returncode, p.stdout, p.stderr.decode("utf-8", "replace")
+
+
+def resolve_exe(sample: Path) -> Path:
+    """sample, or an app bundle's main executable."""
+    if sample.is_symlink():
+        raise Fail(f"{sample}: a symlink")
+    if sample.is_file():
+        return sample
+    if not sample.is_dir():
+        raise Fail(f"{sample}: not a regular file")
+
+    root = sample.resolve()
+    info = (sample / "Contents" / "Info.plist").resolve()
+    if root not in info.parents:
+        raise Fail(f"{sample}: its Info.plist leads out of the bundle")
+    if not info.is_file():
+        raise Fail(f"{sample}: a directory, but not an app bundle")
+    try:
+        with info.open("rb") as f:
+            plist = plistlib.load(f)
+    except Exception as e:  # plistlib raises several kinds
+        raise Fail(f"{info}: unreadable ({e})") from None
+
+    name = plist.get("CFBundleExecutable") if isinstance(plist, dict) else None
+    if not isinstance(name, str) or not name or "/" in name:
+        raise Fail(f"{info}: no usable CFBundleExecutable")
+    exe = (sample / "Contents" / "MacOS" / name).resolve()
+    if root not in exe.parents:
+        raise Fail(f"{sample}: its executable {name} leads out of the bundle")
+    if not exe.is_file():
+        raise Fail(f"{exe}: not a regular file")
+    return exe
 
 
 def _dedup(xs: Iterable[str]) -> List[str]:
@@ -261,3 +302,26 @@ def collect(sample: Path) -> dict:
         data["helpers"] = helpers(sample)
     return _jsonable(data)
 
+
+
+def recon(a: argparse.Namespace) -> None:
+    # target refuses a symlinked sample; recon only reads, so it follows one.
+    sample = Path(os.path.realpath(a.sample))
+    resolve_exe(sample)
+    if not sample.is_dir() and not is_macho(sample):
+        raise Fail(f"{sample}: not a macOS app bundle or Mach-O")
+    data = collect(sample)
+    dump_json(a.output, data)
+    log(f"{len(data['binaries'])} Mach-O binary(ies) inspected")
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    p = argparse.ArgumentParser(prog="recon.py", description="Collect static facts about the sample.")
+    p.add_argument("-o", dest="output", required=True, help="recon.json to write")
+    p.add_argument("sample", help="a .app bundle or a Mach-O")
+    p.set_defaults(func=recon)
+    return run_main(p, argv)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
