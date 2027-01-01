@@ -241,7 +241,6 @@ def xpc_services(bundle: Path) -> List[dict]:
 
 def collect(sample: Path) -> dict:
     """The facts of an app bundle or a bare Mach-O, JSON-ready."""
-    sample = Path(sample)
     bundle = sample.is_dir()
     machos = macho_files(sample) if bundle else [sample]
     data: dict = {"sample": str(sample), "bundle": bundle,
